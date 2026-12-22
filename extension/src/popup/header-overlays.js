@@ -109,9 +109,9 @@ export function createPopupHeaderOverlays(deps) {
   function createThemeControls() {
     const wrap = create('div', 'theme-controls');
     const items = [
-      { mode: THEME_MODES.SYSTEM, icon: 'system', title: t('Follow system theme') },
       { mode: THEME_MODES.LIGHT, icon: 'light', title: t('Use light theme') },
-      { mode: THEME_MODES.DARK, icon: 'dark', title: t('Use dark theme') }
+      { mode: THEME_MODES.DARK, icon: 'dark', title: t('Use dark theme') },
+      { mode: THEME_MODES.SYSTEM, icon: 'system', title: t('Follow system theme') }
     ];
     for (const item of items) {
       const button = createIconButton(item.icon, item.title, 'icon-button mono-icon-button theme-button');
@@ -229,7 +229,6 @@ export function createPopupHeaderOverlays(deps) {
     const hero = create('section', 'about-hero popup-about-hero');
     hero.append(
       create('div', 'about-badge', t('About')),
-      create('div', 'about-kicker', t('Bookmark control without the sludge.')),
       create('div', 'about-copy about-copy-muted', t('Quick scoped triage in the popup. Deep cleanup lives in the dashboard.'))
     );
 
@@ -293,46 +292,41 @@ export function createPopupHeaderOverlays(deps) {
     menu.setAttribute('role', 'menu');
     menu.addEventListener('click', (event) => event.stopPropagation());
 
-    const settingsAction = create('button', 'overflow-item', t('Open settings'));
-    settingsAction.type = 'button';
-    settingsAction.addEventListener('click', (event) => {
-      event.stopPropagation();
-      closeOverflowMenu();
-      createTab({ url: getRuntimeUrl('pages/options/options.html'), active: true });
-    });
-
-    let sidePanelAction = null;
-    if (isSidePanelAvailable()) {
-      sidePanelAction = create('button', 'overflow-item', featureText('Open side panel'));
-      sidePanelAction.type = 'button';
-      sidePanelAction.addEventListener('click', (event) => {
+    const createItem = (icon, label, run) => {
+      const button = create('button', 'overflow-item');
+      button.type = 'button';
+      button.append(createIconElement(icon, `overflow-item-icon${icon === 'heart' ? ' is-filled' : ''}`), create('span', 'overflow-item-label', label));
+      button.addEventListener('click', (event) => {
         event.stopPropagation();
-        closeOverflowMenu();
-        openSidePanel().then(() => window.close()).catch((error) => console.warn('Side panel did not open.', error));
+        run();
       });
-    }
-
+      return button;
+    };
+    const openPage = (url) => () => {
+      closeOverflowMenu();
+      createTab({ url, active: true });
+    };
     // Firefox has no bookmarks-manager page an extension may open (getBookmarksManagerUrl() is null there).
     const managerUrl = getBookmarksManagerUrl();
-    let chromeAction = null;
-    if (managerUrl) {
-      chromeAction = create('button', 'overflow-item', t('Open Chrome bookmarks'));
-      chromeAction.type = 'button';
-      chromeAction.addEventListener('click', (event) => {
-        event.stopPropagation();
+    const items = create('div', 'overflow-items');
+    items.append(...[
+      createItem('settings', t('Open settings'), openPage(getRuntimeUrl('pages/options/options.html'))),
+      isSidePanelAvailable() && createItem('sidePanel', featureText('Open side panel'), () => {
         closeOverflowMenu();
-        createTab({ url: managerUrl, active: true });
-      });
-    }
-
-    const aboutAction = create('button', 'overflow-item', t('About'));
-    aboutAction.type = 'button';
-    aboutAction.addEventListener('click', (event) => {
-      event.stopPropagation();
-      closeOverflowMenu({ rerender: false });
-      state.aboutOpen = true;
-      deps.render();
-    });
+        openSidePanel().then(() => window.close()).catch((error) => console.warn('Side panel did not open.', error));
+      }),
+      managerUrl && createItem('bookmarks', t('Open Chrome bookmarks'), openPage(managerUrl)),
+      createItem('guide', featureText('User guide'), openPage(USER_GUIDE_URL)),
+      createItem('info', t('About'), () => {
+        closeOverflowMenu({ rerender: false });
+        state.aboutOpen = true;
+        deps.render();
+      }),
+      createItem('heart', t('Support'), () => {
+        closeOverflowMenu();
+        openPopupSupportLink();
+      })
+    ].filter(Boolean));
 
     const themeBlock = create('div', 'overflow-theme-block');
     themeBlock.append(create('div', 'overflow-label', t('Theme')));
@@ -362,18 +356,18 @@ export function createPopupHeaderOverlays(deps) {
 
     const paletteBlock = create('div', 'overflow-sort-block');
     paletteBlock.append(create('div', 'overflow-label', t('Color palette')));
-    const paletteButtons = create('div', 'overflow-sort-buttons');
+    const paletteButtons = create('div', 'overflow-palette-buttons');
     [
       [COLOR_PALETTES.TEAL,    t('Teal'),    '#00897b'],
       [COLOR_PALETTES.BLUE,    t('Blue'),    '#1a73e8'],
       [COLOR_PALETTES.INDIGO,  t('Indigo'),  '#3949ab'],
       [COLOR_PALETTES.NEUTRAL, t('Neutral'), '#5f6368']
     ].forEach(([value, label, color]) => {
-      const btn = create('button', `overflow-sort-btn palette-swatch-btn${state.colorPalette === value ? ' active' : ''}`);
+      const btn = create('button', `overflow-swatch${state.colorPalette === value ? ' active' : ''}`);
       btn.type = 'button';
-      btn.textContent = label;
       btn.dataset.paletteControl = value;
       btn.title = label;
+      btn.setAttribute('aria-label', label);
       btn.setAttribute('aria-pressed', state.colorPalette === value ? 'true' : 'false');
       btn.style.setProperty('--swatch-color', color);
       btn.addEventListener('click', async (event) => {
@@ -385,7 +379,7 @@ export function createPopupHeaderOverlays(deps) {
     });
     paletteBlock.append(paletteButtons);
 
-    menu.append(...[settingsAction, sidePanelAction, chromeAction, aboutAction, sortBlock, paletteBlock, themeBlock].filter(Boolean));
+    menu.append(items, sortBlock, themeBlock, paletteBlock);
     return menu;
   }
 
@@ -402,7 +396,15 @@ export function createPopupHeaderOverlays(deps) {
     });
     wrap.append(trigger);
     const menu = createPopupOverflowMenu();
-    if (menu) wrap.append(menu);
+    if (menu) {
+      wrap.append(menu);
+      // The width of the words is known only after the menu is on the page.
+      requestAnimationFrame(() => {
+        const sort = menu.querySelector('.overflow-sort-buttons');
+        const buttons = [...sort.children];
+        if (buttons.at(-1).offsetTop > buttons[0].offsetTop) sort.classList.add('is-wide');
+      });
+    }
     return wrap;
   }
 

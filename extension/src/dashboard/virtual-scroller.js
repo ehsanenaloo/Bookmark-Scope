@@ -127,5 +127,5 @@ export function createVirtualScroller({ container, viewport = container, items, 
     for (const node of pool.values()) node.remove();
     pool.clear(); top.remove(); bottom.remove(); container.style.rowGap = originalGap;
   }
-  return { mount, update, destroy, scrollToItem, getNode: id => pool.get(id) || null };
+  return { mount, update, destroy, scrollToItem, refresh: render, getNode: id => pool.get(id) || null };
 }

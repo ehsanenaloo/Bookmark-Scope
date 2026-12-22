@@ -41,7 +41,6 @@ export const DEFAULT_FOOTER_NAV_CONFIG = Object.freeze({
   autoRotate: true,
   rotateEveryMs: 5000,
   storeExtensionId: '',
-  allowRuntimeReviewFallback: true,
   items: DEFAULT_FOOTER_ITEMS
 });
 
@@ -102,17 +101,26 @@ export function readFooterNavConfig(rawConfig = globalThis.FOOTER_NAV_CONFIG) {
     autoRotate: normalizeBoolean(source.autoRotate, DEFAULT_FOOTER_NAV_CONFIG.autoRotate),
     rotateEveryMs: normalizeRotateEveryMs(source.rotateEveryMs, DEFAULT_FOOTER_NAV_CONFIG.rotateEveryMs),
     storeExtensionId: normalizeString(source.storeExtensionId, DEFAULT_FOOTER_NAV_CONFIG.storeExtensionId),
-    allowRuntimeReviewFallback: normalizeBoolean(
-      source.allowRuntimeReviewFallback,
-      DEFAULT_FOOTER_NAV_CONFIG.allowRuntimeReviewFallback
-    ),
     items: normalizeFooterItems(source.items, DEFAULT_FOOTER_NAV_CONFIG.items)
   };
 }
 
-export function getFooterReviewUrl(config, runtimeExtensionId = globalThis.chrome?.runtime?.id) {
-  const storeExtensionId = normalizeString(config?.storeExtensionId);
-  const fallbackExtensionId = normalizeString(runtimeExtensionId);
-  const extensionId = storeExtensionId || (config?.allowRuntimeReviewFallback !== false ? fallbackExtensionId : '');
-  return extensionId ? `https://chromewebstore.google.com/detail/${extensionId}/reviews` : '';
+const CHROME_STORE_ID = 'cdonpinfefphkfdcffnangpmjjkoklfo';
+const EDGE_STORE_ID = 'ioonncgajlliiajlebblkfkgagcgcnae';
+const FIREFOX_STORE_REVIEWS_URL = 'https://addons.mozilla.org/firefox/addon/bookmark-scope/reviews/';
+
+export function detectStoreBrowser(
+  runtimeUrl = globalThis.browser?.runtime?.getURL?.('') || globalThis.chrome?.runtime?.getURL?.('') || '',
+  userAgent = globalThis.navigator?.userAgent || ''
+) {
+  if (/^moz-extension:/i.test(runtimeUrl)) return 'firefox';
+  if (/\bEdg(?:e|A|iOS)?\//.test(userAgent)) return 'edge';
+  return 'chrome';
+}
+
+export function getFooterReviewUrl(config, browserKind = detectStoreBrowser()) {
+  if (browserKind === 'firefox') return FIREFOX_STORE_REVIEWS_URL;
+  if (browserKind === 'edge') return `https://microsoftedge.microsoft.com/addons/detail/${EDGE_STORE_ID}`;
+  const extensionId = normalizeString(config?.storeExtensionId, CHROME_STORE_ID);
+  return `https://chromewebstore.google.com/detail/${extensionId}/reviews`;
 }

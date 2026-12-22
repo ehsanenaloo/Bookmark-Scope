@@ -3,7 +3,6 @@ window.FOOTER_NAV_CONFIG = {
   autoRotate: true,
   rotateEveryMs: 5000,
   storeExtensionId: '',
-  allowRuntimeReviewFallback: true,
   items: [
     {
       id: 'about',

@@ -97,6 +97,28 @@ export function parseUrlSafe(rawUrl, options = {}) {
   }
 }
 
+// Parameters that only say where a visit came from.
+const TRACKING_PARAMETER = /^(utm_\w+|fbclid|gclid|gbraid|wbraid|dclid|msclkid|yclid|igshid|mc_cid|mc_eid|_hsenc|_hsmi|mkt_tok|ref_src)$/i;
+
+export function hasTrackingParameters(url) {
+  try { return [...new URL(url).searchParams.keys()].some((name) => TRACKING_PARAMETER.test(name)); } catch { return false; }
+}
+
+/**
+ * Looser identity than normalizedPageKey: addresses that most likely open the same
+ * page. It ignores http or https, "www.", tracking parameters and the order of the
+ * others. A fragment counts only when it is a route ("#/" or "#!").
+ */
+export function getNearPageKey(rawUrl) {
+  const parsed = parseUrlSafe(rawUrl);
+  if (!parsed.valid) return String(rawUrl);
+  const url = new URL(rawUrl);
+  const parameters = [...url.searchParams].filter(([name]) => !TRACKING_PARAMETER.test(name)).sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0));
+  const search = parameters.length ? `?${new URLSearchParams(parameters)}` : '';
+  const route = /^#[/!]/.test(url.hash) ? url.hash : '';
+  return `${url.host.toLowerCase().replace(/^www\./, '')}${parsed.pathname}${search}${route}`;
+}
+
 export function getMatchTarget(tabUrl, options = {}) {
   const parsed = parseUrlSafe(tabUrl, options);
   if (!parsed.valid) {

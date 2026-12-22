@@ -9,10 +9,11 @@ import { MATCH_MODES, STORAGE_KEYS, HEALTH_STATUSES } from './src/core/constants
 import { initI18n, t } from './src/locales/i18n.js';
 import { setPinOnboardingVisible } from './src/services/preferences-service.js';
 import { REVIEW_REMINDER_ALARM,  getReviewReminderSettings, buildReviewReminderLabel, scheduleReviewReminderAlarm, deferReviewReminderByInterval } from './src/services/review-reminder-service.js';
-import { registerContextMenus, attachContextMenuListener } from './src/services/context-menu-service.js';
-import { BG_HEALTH_SCAN_ALARM, scheduleBgHealthScan, runScheduledHealthScan } from './src/services/scheduled-health-scan-service.js';
-import { updateTagsMap, removeTagsForBookmark } from './src/services/tag-service.js';
-import { addAlarmListener, addCommandListener, openSidePanel, addBookmarkEventListeners, addRuntimeInstalledListener, addRuntimeMessageListener, addRuntimeStartupListener, addStorageChangedListener, addTabActivatedListener, addTabUpdatedListener, createNotification, clearNotification, addNotificationClickedListener, addNotificationClosedListener, createTab, getBookmarksManagerUrl, getExtensionsManagerUrl, getTab, queryTabs, setBadgeBackgroundColor, setBadgeText } from './src/platform/browser-api.js';
+import { registerContextMenus, attachContextMenuListener, buildDashboardContextUrl, CONTEXT_MENU_ACTIONS } from './src/services/context-menu-service.js';
+import { BG_HEALTH_SCAN_ALARM, BG_HEALTH_SCAN_NOTIFICATION, scheduleBgHealthScan, runScheduledHealthScan } from './src/services/scheduled-health-scan-service.js';
+import { BACKUP_ALARM, runScheduledBackup, scheduleBackups } from './src/services/backup-service.js';
+import { loadTagsMap, removeStoredTags, updateTagsMap } from './src/services/tag-service.js';
+import { addAlarmListener, addCommandListener, openSidePanel, addBookmarkEventListeners, addRuntimeInstalledListener, addRuntimeMessageListener, addRuntimeStartupListener, addStorageChangedListener, addTabActivatedListener, addTabUpdatedListener, createNotification, clearNotification, addNotificationClickedListener, addNotificationClosedListener, createTab, getBookmarksManagerUrl, getExtensionsManagerUrl, getRuntimeUrl, getTab, queryTabs, setBadgeBackgroundColor, setBadgeText } from './src/platform/browser-api.js';
 import { createLogger } from './src/services/diagnostics-service.js';
 import { initializeStorageLayer, getLocalStorage } from './src/services/storage-service.js';
 import { now } from './src/platform/time.js';
@@ -91,17 +92,19 @@ function scheduleRefreshBadgeForCurrentTab() {
   }, BADGE_REFRESH_DEBOUNCE_MS);
 }
 
+const REVIEW_NOTIFICATION = 'bookmark-manager-review-due';
+
 async function notifyReviewReminder(settings) {
   await i18nReady;
   const overdueText = settings.nextReviewAt
     ? t('Next scheduled review was {{datetime}}.', { datetime: buildReviewReminderLabel(settings.nextReviewAt) })
     : t('Your scheduled review is due.');
   try {
-    await createNotification('bookmark-manager-review-due', {
+    await createNotification(REVIEW_NOTIFICATION, {
       type: 'basic',
       iconUrl: 'icons/icon-128.png',
       title: t('Bookmark Scope review is due'),
-      message: `${overdueText} ${t('Open the Library Dashboard and clean the swamp before it becomes archaeology.')}`
+      message: overdueText
     });
   } catch (error) {
     console.warn('Failed to create review reminder notification.', error);
@@ -147,13 +150,12 @@ addBookmarkEventListeners({
       const ids = collectBookmarkIds(removeInfo?.node);
       if (!ids.length && bookmarkId) ids.push(bookmarkId);
       if (!ids.length) return;
-      // Chromium reports a removed folder with its whole subtree; Firefox reports only the folder
-      // (no `children`) and no events for descendants. updateTagsMap also drops every entry whose
-      // bookmark is absent from the live tree, which covers Firefox's unreported descendants.
-      await updateTagsMap(map => {
-        for (const id of ids) map = removeTagsForBookmark(map, id).map;
-        return map;
-      });
+      // Chromium reports a removed folder with its whole subtree. Firefox reports only the folder
+      // (no `children`) and no events for descendants, so the live tree has to show what is gone.
+      const node = removeInfo?.node;
+      const unreported = !node || (!node.url && !Array.isArray(node.children));
+      if (!unreported) await removeStoredTags(ids);
+      else if (Object.keys(await loadTagsMap()).length) await updateTagsMap(map => map);
     } catch (error) {
       console.warn('[BookmarkScope:tags] Failed to purge tags after onRemoved.', error);
     }
@@ -182,6 +184,14 @@ function collectBookmarkIds(node) {
 }
 
 addNotificationClickedListener(async (notificationId) => {
+  if (notificationId === REVIEW_NOTIFICATION || notificationId === BG_HEALTH_SCAN_NOTIFICATION) {
+    await clearNotification(notificationId);
+    const path = notificationId === REVIEW_NOTIFICATION
+      ? 'pages/dashboard/dashboard.html'
+      : buildDashboardContextUrl(CONTEXT_MENU_ACTIONS.SHOW_PROBLEMS);
+    await createTab({ url: getRuntimeUrl(path), active: true });
+    return;
+  }
   if (notificationId !== 'bookmark-scope-pin-hint') return;
   await clearNotification('bookmark-scope-pin-hint');
   await setPinOnboardingVisible(false);
@@ -204,6 +214,7 @@ addRuntimeInstalledListener(async (details) => {
   await refreshBadgeForCurrentTab();
   await scheduleReviewReminderAlarm();
   await scheduleBgHealthScan();
+  await scheduleBackups();
   await registerContextMenus();
   if (details?.reason === 'install') {
     await setPinOnboardingVisible(true);
@@ -221,6 +232,7 @@ addRuntimeStartupListener(async () => {
   await refreshBadgeForCurrentTab();
   await scheduleReviewReminderAlarm();
   await scheduleBgHealthScan();
+  await scheduleBackups();
   await registerContextMenus();
   const stored = await getLocalStorage([STORAGE_KEYS.PIN_ONBOARDING_VISIBLE]);
   if (stored?.[STORAGE_KEYS.PIN_ONBOARDING_VISIBLE] === true) {
@@ -242,7 +254,8 @@ addStorageChangedListener((changes, areaName) => {
     STORAGE_KEYS.REVIEW_REMINDER_NEXT_AT
   ];
   if (changes[STORAGE_KEYS.LOCALE_PREFERENCE]) {
-    initI18n({ applyDocument: false }).catch((error) => console.warn('Failed to refresh locale after storage change.', error));
+    // The browser keeps the menu titles it was given, so they are registered again.
+    initI18n({ applyDocument: false }).then(() => registerContextMenus()).catch((error) => console.warn('Failed to refresh locale after storage change.', error));
   }
   if (reminderKeys.some((key) => changes[key])) {
     scheduleReviewReminderAlarm().catch((error) => console.warn('Failed to refresh reminder alarm after storage change.', error));
@@ -252,6 +265,9 @@ addStorageChangedListener((changes, areaName) => {
   // PAGE-mode match counts), re-render the badge for the active tab.
   if (changes[STORAGE_KEYS.POPUP_MODE] || changes[STORAGE_KEYS.IGNORE_QUERY] || changes[STORAGE_KEYS.IGNORE_HASH] || changes[STORAGE_KEYS.SUPPORT_NUDGE]) {
     scheduleRefreshBadgeForCurrentTab();
+  }
+  if (changes[STORAGE_KEYS.BACKUP_INTERVAL_DAYS]) {
+    scheduleBackups().catch((error) => console.warn('Failed to refresh the backup alarm.', error));
   }
   // Reschedule (or clear) the background health scan alarm whenever the
   // user toggles the feature or changes its cadence. lastRunAt and
@@ -280,6 +296,16 @@ addAlarmListener(async (alarm) => {
     return;
   }
 
+  if (alarm.name === BACKUP_ALARM) {
+    try {
+      const backup = await runScheduledBackup();
+      await logger.info('backup_ran', { count: backup?.bookmarks || 0 });
+    } catch (error) {
+      await logger.error('backup_failed', { message: error?.message || String(error) });
+    }
+    return;
+  }
+
   if (alarm.name === BG_HEALTH_SCAN_ALARM) {
     // Wake-up path for the scheduled background health scan. Reuses the
     // same fetchHealthStatusInBackground as the dashboard's manual scan,
@@ -305,6 +331,10 @@ addAlarmListener(async (alarm) => {
 // ─── Health check ──────────────────────────────────────────────────────────
 
 const activeHealthRequests = new Map();
+// A check must not act as the signed-in user or tell a site where it comes from.
+const HEALTH_FETCH_OPTIONS = { redirect: 'follow', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' };
+// Many servers answer HEAD with one of these although the page opens with GET.
+const HEAD_NOT_RELIABLE = [403, 404, 405, 501];
 
 function cleanupActiveHealthRequest(requestId) {
   if (!requestId) return;
@@ -350,9 +380,12 @@ async function fetchHealthStatusInBackground(url, timeoutMs = 8000, requestId = 
     if (requestId) activeHealthRequests.set(requestId, { controller: getController, timeoutId: getTimeoutId, url, startedAt: now() });
 
     try {
-      const getResponse = await fetch(url, { method: 'GET', redirect: 'follow', cache: 'no-store', signal: getController.signal });
+      const getResponse = await fetch(url, { ...HEALTH_FETCH_OPTIONS, method: 'GET', signal: getController.signal });
       clearTimeout(getTimeoutId);
-      return classifyHealthResponse(getResponse, url, 'GET');
+      const record = classifyHealthResponse(getResponse, url, 'GET');
+      // Only the status is needed, so the page itself is not downloaded.
+      getResponse.body?.cancel().catch(() => {});
+      return record;
     } catch (getError) {
       clearTimeout(getTimeoutId);
       if (getError?.name === 'AbortError') {
@@ -369,7 +402,7 @@ async function fetchHealthStatusInBackground(url, timeoutMs = 8000, requestId = 
     // Primary: HEAD
     let headResponse;
     try {
-      headResponse = await fetch(url, { method: 'HEAD', redirect: 'follow', cache: 'no-store', signal: controller.signal });
+      headResponse = await fetch(url, { ...HEALTH_FETCH_OPTIONS, method: 'HEAD', signal: controller.signal });
     } catch (headError) {
       if (headError?.name === 'AbortError' || controller.signal.aborted) {
         if (headTimedOut) {
@@ -389,10 +422,12 @@ async function fetchHealthStatusInBackground(url, timeoutMs = 8000, requestId = 
       return createHealthFailure(HEALTH_STATUSES.UNREACHABLE, url, { error: headError?.message || 'Network failure', method: 'HEAD' });
     }
 
-    // HEAD succeeded as an HTTP response — but server may still have returned 405.
-    if (headResponse.status === 405) {
+    if (HEAD_NOT_RELIABLE.includes(headResponse.status)) {
       clearTimeout(timeoutId);
-      return await doGetFallback();
+      const record = await doGetFallback();
+      // A GET that fails to finish does not cancel what HEAD already said.
+      if (record.status === HEALTH_STATUSES.UNREACHABLE && [403, 404].includes(headResponse.status)) return classifyHealthResponse(headResponse, url, 'HEAD');
+      return record;
     }
     return classifyHealthResponse(headResponse, url, 'HEAD');
   } finally {
@@ -416,7 +451,7 @@ const messageHandlers = {
     return { success: true };
   },
   async [MESSAGE_TYPES.OPEN_URL](request) {
-    if (request.url) await createTab({ url: request.url, active: true });
+    if (request.url) await createTab({ url: request.url, active: !request.background });
     return { success: true };
   },
   async [MESSAGE_TYPES.REFRESH_BADGE]() {

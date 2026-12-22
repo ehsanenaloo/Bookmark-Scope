@@ -87,15 +87,24 @@ export const STORAGE_KEYS = {
   STORAGE_SCHEMA_VERSION: 'storageSchemaVersion',
   STORAGE_SCHEMA_UPDATED_AT: 'storageSchemaUpdatedAt',
   DIAGNOSTIC_EVENTS: 'diagnosticEvents',
+  // Link results as one JSON text: the browser stores one long text several times
+  // faster than an object with thousands of fields. HEALTH_CACHE is the older object.
+  HEALTH_RESULTS: 'healthResults',
   HEALTH_CACHE: 'healthCache',
   HEALTH_CACHE_GENERATION: 'healthCacheGeneration',
   HEALTH_CACHE_KEY_VERSION: 'healthCacheKeyVersion',
   BG_HEALTH_SCAN_CURSOR: 'bgHealthScanCursor',
   IMPORT_JOURNAL: 'importJournal',
+  // The import and the restore in progress. Finished operations move to the journal keys.
+  IMPORT_ACTIVE: 'importActive',
+  SNAPSHOT_RESTORE_ACTIVE: 'snapshotRestoreActive',
   SMART_VIEWS: 'smartViews',
   HEALTH_SCAN_JOB: 'healthScanJob',
   HEALTH_SCAN_TARGETS: 'healthScanTargets',
   SNAPSHOT_RESTORE_JOURNAL: 'snapshotRestoreJournal',
+  // Automatic local backups; 0 days means off. The backups are in IndexedDB.
+  BACKUP_INTERVAL_DAYS: 'backupIntervalDays',
+  BACKUP_LAST_RUN_AT: 'backupLastRunAt',
   // Support reminder state. Owned by support-nudge-service.js and deliberately outside the sanitized schema snapshot.
   SUPPORT_NUDGE: 'supportNudge',
   BG_HEALTH_SCAN_ENABLED: 'bgHealthScanEnabled',
@@ -157,14 +166,21 @@ export const HEALTH_SCAN_CONCURRENCY = 4;
 // (each record is ~150 bytes; 5000 * 150 ≈ 750KB, well within the local
 // storage quota). Entries older than the TTL are treated as stale and
 // re-fetched on the next inspect run.
-export const HEALTH_CACHE_MAX_ENTRIES = 5000;
-export const HEALTH_CACHE_EVICTION_BATCH = 500;
+// Two limits: the number of results, and their size in JSON characters, because
+// extension storage is shared with tags, scan targets and recovery records.
+export const HEALTH_CACHE_MAX_ENTRIES = 20000;
+export const HEALTH_CACHE_MAX_SIZE = 3 * 1024 * 1024;
+export const HEALTH_CACHE_EVICTION_BATCH = 1000;
 export const HEALTH_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+// A scheduled scan needs several runs for a large library, so its results may live longer.
+export const HEALTH_CACHE_MAX_TTL_MS = 100 * 24 * 60 * 60 * 1000;
 
 // Background scheduled health scan: runs at a user-configurable interval
 // from a chrome.alarms callback. Caps are conservative because the scan
 // runs in the service worker which Chrome can terminate at any time.
 export const BG_HEALTH_SCAN_MAX_PER_RUN = 250;
+// Browsers may stop background work that takes about five minutes.
+export const BG_HEALTH_SCAN_MAX_RUN_MS = 4 * 60 * 1000;
 // One lock for the manual and the scheduled scan: they never run together.
 export const HEALTH_SCAN_LOCK_NAME = 'bookmark-scope-health-scan';
 export const BG_HEALTH_SCAN_DEFAULT_INTERVAL_DAYS = 7;

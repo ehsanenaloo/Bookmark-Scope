@@ -19,8 +19,8 @@ export const runtimeMessages = Object.freeze({
   openBookmarkFolder(parentId) {
     return { type: MESSAGE_TYPES.OPEN_BOOKMARK_FOLDER, parentId: String(parentId || '') };
   },
-  openUrl(url) {
-    return { type: MESSAGE_TYPES.OPEN_URL, url: String(url || '') };
+  openUrl(url, { background = false } = {}) {
+    return { type: MESSAGE_TYPES.OPEN_URL, url: String(url || ''), ...(background ? { background: true } : {}) };
   },
   refreshBadge() {
     return { type: MESSAGE_TYPES.REFRESH_BADGE };

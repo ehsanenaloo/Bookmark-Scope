@@ -7,6 +7,51 @@
  * side-effect-free and easy to test.
  */
 
+// Pages are drawn again as a whole, and a screen reader does not report text that is new together with its
+// element. This element stays, so a change of its text is read out.
+let liveRegion = null;
+export function announce(text) {
+  if (!liveRegion) {
+    liveRegion = document.createElement('div');
+    liveRegion.className = 'visually-hidden';
+    liveRegion.setAttribute('role', 'status');
+    document.body.append(liveRegion);
+  }
+  if (liveRegion.textContent !== text) liveRegion.textContent = text;
+}
+
+function focusLabel(node) {
+  // Counts change with a redraw, the words do not.
+  return (node.getAttribute('aria-label') || node.textContent || '').replace(/\p{N}+/gu, '').trim();
+}
+
+/**
+ * Remembers the control in use before `root` is drawn again. The returned function
+ * gives the focus to the same control, or to the one in its place, unless
+ * something else has the focus by then. Only for keyboard use: after a mouse click
+ * the page keeps the focus, so its single-key shortcuts go on working.
+ */
+export function rememberFocus(root) {
+  const node = root.ownerDocument?.activeElement;
+  if (!node || node === root || !root.contains?.(node) || node.closest('[role="dialog"], [role="menu"]') || !node.matches(':focus-visible')) return () => {};
+  const selector = node.tagName.toLowerCase() + (node.classList[0] ? '.' + CSS.escape(node.classList[0]) : '');
+  const label = focusLabel(node);
+  const row = node.closest('[data-bookmark-id]')?.dataset.bookmarkId;
+  const alike = (scope) => [...scope.querySelectorAll(selector)];
+  const place = alike(root).indexOf(node);
+  const labelPlace = alike(root).filter((other) => focusLabel(other) === label).indexOf(node);
+  return () => {
+    const current = root.ownerDocument.activeElement;
+    if (current && current !== root.ownerDocument.body) return;
+    const all = alike(root);
+    const sameRow = row ? all.filter((other) => other.closest('[data-bookmark-id]')?.dataset.bookmarkId === row) : [];
+    const named = (sameRow.length ? sameRow : all).filter((other) => focusLabel(other) === label);
+    // A control that is gone from its row, such as Cancel, leaves the focus on the row.
+    const next = named[sameRow.length ? 0 : labelPlace] || sameRow[0]?.closest('[data-bookmark-id]') || all[Math.min(place, all.length - 1)];
+    next?.focus({ preventScroll: true });
+  };
+}
+
 /**
  * Returns the hostname of a URL, or an empty string on any parse failure.
  * @param {string} url
@@ -64,6 +109,110 @@ export function _resetFaviconBrowserCheckForTesting() {
   _firefoxCheck = null;
 }
 
+const shownToasts = new WeakMap();
+
+/**
+ * Empties the page for a redraw but leaves the message on it that is still current.
+ * A new message element would lose a click that has begun, for example on Undo,
+ * and screen readers would read the message again.
+ */
+export function clearForRedraw(root, toast) {
+  for (const node of [...root.childNodes]) {
+    if (!toast || shownToasts.get(node) !== toast) node.remove();
+  }
+}
+
+/** Shows the current message, or takes the old one away. The element of an unchanged message stays. */
+export function updateToast(root, toast, build) {
+  const shown = root.querySelector('.toast');
+  if (shown && toast && shownToasts.get(shown) === toast) return;
+  shown?.remove();
+  if (!toast) return;
+  const node = build(toast);
+  shownToasts.set(node, toast);
+  root.append(node);
+}
+
+/**
+ * Tells whether a site icon is a see-through shape in one very light or very dark
+ * tone. Such an icon cannot be seen on a surface of the same tone. Browsers keep
+ * the icon that a site offered for the theme of the browser, which can differ
+ * from the theme chosen here.
+ * @param {ArrayLike<number>} data  RGBA values
+ * @returns {'light'|'dark'|''}
+ */
+export function getIconTone(data) {
+  let shown = 0;
+  let light = 0;
+  let dark = 0;
+  const pixels = data.length / 4;
+  const linear = (value) => (value / 255) ** 2.2;
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = data[i + 3] / 255;
+    const luminance = 0.2126 * linear(data[i]) + 0.7152 * linear(data[i + 1]) + 0.0722 * linear(data[i + 2]);
+    shown += alpha;
+    if (luminance > 0.55) light += alpha;
+    if (luminance < 0.06) dark += alpha;
+  }
+  // An icon that fills its whole square brings its own background.
+  if (!shown || shown > pixels * 0.97) return '';
+  if (light >= shown * 0.85) return 'light';
+  return dark >= shown * 0.85 ? 'dark' : '';
+}
+
+const ICON_SAMPLE_PX = 16;
+// The side panel can stay open for hours, so only the looks used last are kept.
+export const ICON_LOOKS_MAX = 2048;
+const iconLooks = new Map();
+/** Returns the kept look of an icon, or makes it, and drops the one that was not used for the longest time. */
+export function keepIconLook(src, make, looks = iconLooks) {
+  const look = looks.get(src) || make();
+  looks.delete(src);
+  looks.set(src, look);
+  if (looks.size > ICON_LOOKS_MAX) looks.delete(looks.keys().next().value);
+  return look;
+}
+let iconCanvas = null;
+function readIconPixels(img) {
+  iconCanvas ||= new OffscreenCanvas(ICON_SAMPLE_PX, ICON_SAMPLE_PX).getContext('2d', { willReadFrequently: true });
+  iconCanvas.clearRect(0, 0, ICON_SAMPLE_PX, ICON_SAMPLE_PX);
+  iconCanvas.drawImage(img, 0, 0, ICON_SAMPLE_PX, ICON_SAMPLE_PX);
+  return iconCanvas.getImageData(0, 0, ICON_SAMPLE_PX, ICON_SAMPLE_PX).data;
+}
+
+function readIconLook(img) {
+  const look = { tone: '', pixels: '', isDefault: null };
+  try {
+    const data = readIconPixels(img);
+    look.tone = getIconTone(data);
+    if (look.tone) look.pixels = data.join();
+  } catch { /* the icon is shown as it is */ }
+  return look;
+}
+
+// The picture that the browser gives for a page without an icon. The address belongs to no site; nothing is sent.
+let defaultIconPixels = null;
+async function isDefaultIcon(look) {
+  defaultIconPixels ||= (async () => {
+    try {
+      const img = new Image();
+      img.src = getChromeFaviconUrl('https://no-icon.invalid/');
+      await img.decode();
+      return readIconPixels(img).join();
+    } catch { return null; }
+  })();
+  const pixels = await defaultIconPixels;
+  look.isDefault ??= look.pixels === pixels;
+  look.pixels = '';
+  return look.isDefault;
+}
+
+async function markIconTone(wrap, img) {
+  const look = keepIconLook(img.src, () => readIconLook(img));
+  if (look.tone && (look.isDefault ?? await isDefaultIcon(look))) wrap.dataset.iconDefault = '';
+  wrap.dataset.iconTone = look.tone || 'mixed';
+}
+
 /**
  * Creates a favicon node for a bookmark list item.
  * Shows a letter-avatar fallback and lazily loads the Chrome favicon.
@@ -86,7 +235,10 @@ export function createFaviconNode(bookmark, create) {
     img.loading = 'lazy';
     img.decoding = 'async';
     img.referrerPolicy = 'no-referrer';
-    img.addEventListener('load', () => { wrap.classList.add('has-image'); });
+    img.addEventListener('load', () => {
+      wrap.classList.add('has-image');
+      markIconTone(wrap, img);
+    });
     img.addEventListener('error', () => {
       img.remove();
       wrap.classList.remove('has-image');

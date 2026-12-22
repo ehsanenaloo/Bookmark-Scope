@@ -135,7 +135,7 @@ Firefox 关闭时会移除临时附加组件。更多说明见[安装指南](htt
 <details>
 <summary><b>它能和其他书签管理工具一起用吗？</b></summary>
 
-你可以从 Chrome、Edge、Firefox、Safari 和 Brave（`bookmarks.html` 文件）、Pocket、Pinboard、Raindrop.io、CSV 和 JSON 文件导入。导入是平铺的：文件夹会显示为路径，但不会被创建。
+你可以从 Chrome、Edge、Firefox、Safari 和 Brave（`bookmarks.html` 文件）、Pocket、Pinboard、Raindrop.io、CSV 和 JSON 文件导入。导入时可以重新创建文件中的文件夹，也可以把所有内容放进一个文件夹。
 </details>
 
 <details>

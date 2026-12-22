@@ -25,6 +25,7 @@ export const TOOL_GROUPS = Object.freeze([
     { command: 'bulkTags', icon: 'tag', hint: 'Add, remove, rename or merge tags' },
     { command: 'duplicatePreview', icon: 'layers', hint: 'Choose which copy to keep',
       status: (ctx) => ({ text: ctx.duplicateGroups ? ctx.format('Groups: {{count}}', { count: ctx.duplicateGroups }) : ctx.format('None found', {}) }) },
+    { command: 'nearDuplicates', icon: 'layers', hint: 'Find http and https, www or tracking copies of one page' },
     { command: 'deleteSelected', icon: 'trash', danger: true, hint: 'Delete the selected bookmarks',
       status: (ctx) => (ctx.selected ? { text: ctx.format('Selected: {{count}}', { count: ctx.selected }) } : { blocked: 'Select bookmarks first' }) }
   ] },
@@ -39,11 +40,14 @@ export const TOOL_GROUPS = Object.freeze([
     { command: 'inspectVisible', icon: 'inspect', hint: 'Check the links in the list once',
       status: (ctx) => (ctx.visible ? { text: ctx.format('Links: {{count}}', { count: ctx.visible }) } : { blocked: 'The list is empty' }) },
     { command: 'repairRedirects', icon: 'repair', hint: 'Replace redirected addresses with the new ones',
-      status: (ctx) => (ctx.redirected ? { text: ctx.format('Redirected: {{count}}', { count: ctx.redirected }) } : { blocked: 'No redirected links found' }) }
+      status: (ctx) => (ctx.redirected ? { text: ctx.format('Redirected: {{count}}', { count: ctx.redirected }) } : { blocked: 'No redirected links found' }) },
+    { command: 'removeSiteAccess', icon: 'close', hint: 'Take back the access given for link checks',
+      status: (ctx) => (ctx.siteAccess ? {} : { blocked: 'No access was given' }) }
   ] },
   { title: 'Backup and import', items: [
     { command: 'snapshotExport', icon: 'download', hint: 'Save bookmarks, folders and tags to a file. The file holds your addresses and titles, so review it before sharing.' },
     { command: 'snapshotRestore', icon: 'upload', hint: 'Restore a saved snapshot into a new folder' },
+    { command: 'backups', icon: 'history', hint: 'Keep copies in this browser, by hand or on a schedule' },
     { command: 'importPreview', icon: 'import', hint: 'Add bookmarks from a file' },
     { command: 'exportCsv', icon: 'save', hint: 'Save the list as a spreadsheet file',
       status: (ctx) => (ctx.visible ? { text: ctx.format('Rows: {{count}}', { count: ctx.visible }) } : { blocked: 'The list is empty' }) }

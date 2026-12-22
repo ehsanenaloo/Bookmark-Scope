@@ -2,13 +2,13 @@ import {
   HEALTH_SCAN_TIMEOUT_MS,
   HEALTH_SCAN_CONCURRENCY,
   HEALTH_CACHE_MAX_ENTRIES,
-  HEALTH_CACHE_EVICTION_BATCH,
   DASHBOARD_MODE
 } from '../core/constants.js';
 import { OPTIONAL_HOST_PATTERNS } from '../core/constants.js';
 import { requestPermissions } from '../platform/browser-api.js';
+import { featureText } from '../locales/feature-messages.js';
 import { runtimeMessages } from '../runtime/messages.js';
-import { writeHealthRecord, getHealthCacheGeneration, awaitPendingHealthWrites } from '../services/health-cache-service.js';
+import { writeHealthRecord, limitHealthRecords, getHealthCacheGeneration, awaitPendingHealthWrites } from '../services/health-cache-service.js';
 
 export function createInspectTools({
   state,
@@ -31,7 +31,8 @@ export function createInspectTools({
   getSelectedBookmarks,
   modeLabel,
   getSelectionCount,
-  getActiveScopeLabel
+  getActiveScopeLabel,
+  afterCheckOffer = async () => ({})
 }) {
   function cancelHealthInspection() {
     if (!state.isInspectingHealth && !state.inspectStopPending) return;
@@ -181,22 +182,8 @@ export function createInspectTools({
       if (state.inspectAbortRequested || inspectSessionId !== state.inspectSessionId) return;
       if (!record?.aborted) {
         const recordKey = getHealthKey(bookmark);
-        // In-memory LRU eviction by checkedAt — keeps recently-checked entries
-        // even if they were inserted long ago. Persistent storage applies the
-        // same bound separately (see health-cache-service.js).
-        const keys = Object.keys(state.healthByKey);
-        if (keys.length >= HEALTH_CACHE_MAX_ENTRIES) {
-          // Sort by checkedAt ascending (oldest checked first) and drop the
-          // tail. O(n log n) but runs at most once per HEALTH_CACHE_EVICTION_BATCH
-          // inserts, so amortised cost is O(log n) per insert.
-          const sorted = keys
-            .map((key) => [key, Number(state.healthByKey[key]?.checkedAt || 0)])
-            .sort((a, b) => a[1] - b[1]);
-          const dropCount = Math.min(HEALTH_CACHE_EVICTION_BATCH, sorted.length);
-          for (let i = 0; i < dropCount; i++) {
-            delete state.healthByKey[sorted[i][0]];
-          }
-        }
+        // Storage applies the same limits when it saves the record.
+        if (Object.keys(state.healthByKey).length >= HEALTH_CACHE_MAX_ENTRIES) state.healthByKey = limitHealthRecords(state.healthByKey);
         const persisted = await writeHealthRecord(recordKey, record, cacheGeneration);
         if (!persisted) return;
         state.healthByKey[recordKey] = record;
@@ -263,7 +250,8 @@ export function createInspectTools({
       setToast(t('Inspection stopped after {{done}}/{{total}} links for {{scope}}. Partial results were kept.', { done: formatNumber(completedCount), total: formatNumber(unique.length), scope: contextLabel }), { error: true });
       return;
     }
-    setToast(t('Health scan finished for {{scope}}: {{healthy}} healthy · {{redirected}} redirected · {{broken}} broken · {{server}} server · {{unreachable}} unreachable.', { scope: contextLabel, healthy: formatNumber(summary.healthy), redirected: formatNumber(summary.redirected), broken: formatNumber(summary.broken), server: formatNumber(summary.serverError), unreachable: formatNumber(summary.unreachable) }));
+    setToast(t('Health scan finished for {{scope}}: {{healthy}} healthy · {{redirected}} redirected · {{broken}} broken · {{server}} server · {{unreachable}} unreachable.', { scope: contextLabel, healthy: formatNumber(summary.healthy), redirected: formatNumber(summary.redirected), broken: formatNumber(summary.broken), server: formatNumber(summary.serverError), unreachable: formatNumber(summary.unreachable) })
+      + (summary.notCheckable ? ` ${featureText('Could not check: {{count}}.', { count: formatNumber(summary.notCheckable) })}` : ''), await afterCheckOffer());
   }
 
   return { cancelHealthInspection, inspectBookmarksHealth, inspectUrlHealth, ensureHealthPermission };

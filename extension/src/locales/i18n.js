@@ -2,6 +2,7 @@ import { STORAGE_KEYS } from '../core/constants.js';
 import { getLocalStorage, setLocalStorage } from '../services/storage-service.js';
 import { LOCALE_REGISTRY, loadLocaleMessages } from './index.js';
 import { getUiLanguage } from '../platform/browser-api.js';
+import { EN_SINGULAR } from './en.js';
 
 export const AUTO_LOCALE = 'auto';
 export const DEFAULT_LOCALE = 'en';
@@ -175,8 +176,14 @@ export function t(source, vars = {}) {
   const defaultPack = DEFAULT_SOURCE_MESSAGES;
   const localeOverridePack = getLocaleOverrideMessages(activeLocale);
   const defaultOverridePack = getLocaleOverrideMessages(DEFAULT_LOCALE);
-  const template = localeOverridePack[source] ?? localePack[source] ?? defaultOverridePack[source] ?? defaultPack[source] ?? source;
+  let template = localeOverridePack[source] ?? localePack[source] ?? defaultOverridePack[source] ?? defaultPack[source] ?? source;
+  if (activeLocale === DEFAULT_LOCALE && String(vars.count ?? vars.days) === '1' && template === source) template = EN_SINGULAR[source] || template;
   return interpolate(template, vars);
+}
+
+/** Joins short facts in one line. A middle dot looks like a zero between Persian digits. */
+export function joinParts(parts) {
+  return parts.filter(Boolean).join(activeLocale === 'fa' ? '، ' : ' · ');
 }
 
 const _numberFormatCache = new Map();

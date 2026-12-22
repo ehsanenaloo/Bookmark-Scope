@@ -34,11 +34,14 @@ import {
 import { getLocalStorage, setLocalStorage } from './storage-service.js';
 import { getNormalizedBookmarks } from '../core/bookmark-utils.js';
 import { shouldSkipHealthCheck } from '../background/health-check.js';
-import { loadHealthCache, writeHealthRecord, awaitPendingHealthWrites, getHealthCacheGeneration } from './health-cache-service.js';
+import { loadHealthCache, writeHealthRecords, awaitPendingHealthWrites, getHealthCacheGeneration } from './health-cache-service.js';
 import {
   STORAGE_KEYS,
   HEALTH_STATUSES,
   BG_HEALTH_SCAN_MAX_PER_RUN,
+  BG_HEALTH_SCAN_MAX_RUN_MS,
+  HEALTH_CACHE_TTL_MS,
+  HEALTH_CACHE_MAX_TTL_MS,
   HEALTH_SCAN_LOCK_NAME,
   BG_HEALTH_SCAN_DEFAULT_INTERVAL_DAYS,
   OPTIONAL_HOST_PATTERNS
@@ -46,8 +49,9 @@ import {
 import { t } from '../locales/i18n.js';
 
 export const BG_HEALTH_SCAN_ALARM = 'bookmark-scope-scheduled-health-scan';
+const BG_HEALTH_SCAN_SAVE_EVERY = 10;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const NOTIFICATION_ID = 'bookmark-scope-scheduled-scan-broken';
+export const BG_HEALTH_SCAN_NOTIFICATION = 'bookmark-scope-scheduled-scan-broken';
 
 /**
  * Loads the current schedule preferences with safe defaults.
@@ -158,11 +162,30 @@ export function countBrokenInCache(cache) {
  * inject a stub.
  */
 export function selectScanCandidatesAfterCursor(bookmarks, cursor = '', limit = BG_HEALTH_SCAN_MAX_PER_RUN) {
-  const eligible = selectScanCandidates(bookmarks, {}, Number.MAX_SAFE_INTEGER).sort((a,b) => a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
+  const eligible = listScanAddresses(bookmarks);
   if (!eligible.length) return [];
   const found = eligible.findIndex(item => item.url > cursor);
   const start = found < 0 ? 0 : found;
   return [...eligible.slice(start), ...eligible.slice(0,start)].slice(0, Math.max(0, limit));
+}
+
+const healthKey = bookmark => bookmark?.parsed?.normalizedPageKey || bookmark.url;
+
+// One bookmark per result key, in address order.
+function listScanAddresses(bookmarks) {
+  const byKey = new Map();
+  const sorted = selectScanCandidates(bookmarks, {}, Number.MAX_SAFE_INTEGER).sort((a,b) => a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
+  for (const bookmark of sorted) if (!byKey.has(healthKey(bookmark))) byKey.set(healthKey(bookmark), bookmark);
+  return [...byKey.values()];
+}
+
+/**
+ * How long results of the scheduled scan stay valid: until the scan has gone
+ * through the whole library again, with one spare run, within fixed limits.
+ */
+export function scheduledResultLifetime(addressCount, intervalDays) {
+  const runs = Math.ceil(addressCount / BG_HEALTH_SCAN_MAX_PER_RUN) + 1;
+  return Math.min(HEALTH_CACHE_MAX_TTL_MS, Math.max(HEALTH_CACHE_TTL_MS, runs * intervalDays * DAY_MS));
 }
 
 export async function runScheduledHealthScan({ runHealthFetch, logger = null } = {}) {
@@ -179,8 +202,13 @@ export async function runScheduledHealthScan({ runHealthFetch, logger = null } =
         logger?.warn?.('bg_health_scan_skipped_no_permission');
         return { ran: false, reason: 'no-permission' };
       }
-      const bookmarks = await getNormalizedBookmarks();
-      const stored = await getLocalStorage([STORAGE_KEYS.BG_HEALTH_SCAN_CURSOR]);
+      const stored = await getLocalStorage([STORAGE_KEYS.BG_HEALTH_SCAN_CURSOR, STORAGE_KEYS.IGNORE_QUERY, STORAGE_KEYS.IGNORE_HASH]);
+      // The dashboard looks results up by the address identity chosen in Options.
+      const bookmarks = await getNormalizedBookmarks({
+        ignoreQueryString: Boolean(stored[STORAGE_KEYS.IGNORE_QUERY]),
+        ignoreHashFragment: stored[STORAGE_KEYS.IGNORE_HASH] !== false
+      });
+      const lifetime = scheduledResultLifetime(listScanAddresses(bookmarks).length, settings.intervalDays);
       const candidates = selectScanCandidatesAfterCursor(bookmarks, stored[STORAGE_KEYS.BG_HEALTH_SCAN_CURSOR] || '');
       const generation = await getHealthCacheGeneration();
       const cache = await loadHealthCache();
@@ -188,28 +216,43 @@ export async function runScheduledHealthScan({ runHealthFetch, logger = null } =
       let newBroken = 0;
       // Serial attempts make the durable cursor exactly the attempted prefix,
       // including failed requests. Worker termination does not lose fairness.
+      // Results are saved in groups, because each write stores all results again.
+      // If the worker stops, the last group waits for the next round of the library.
+      let unsaved = [];
+      const save = async () => {
+        const entries = unsaved;
+        unsaved = [];
+        return !entries.length || writeHealthRecords(entries, generation);
+      };
+      const startedAt = now();
       for (const bookmark of candidates) {
+        // The rest waits for the next run, so this one can still save its state and notify.
+        if (now() - startedAt >= BG_HEALTH_SCAN_MAX_RUN_MS) break;
         const current = await loadBgHealthScanSettings();
         if (!current.enabled) break;
         await setLocalStorage({ [STORAGE_KEYS.BG_HEALTH_SCAN_CURSOR]: bookmark.url });
         try {
-          const record = await runHealthFetch(bookmark.url);
-          if (!record || record.aborted) continue;
-          const key = bookmark?.parsed?.normalizedPageKey || bookmark.url;
-          if (!await writeHealthRecord(key, record, generation)) break;
+          const result = await runHealthFetch(bookmark.url);
+          if (!result || result.aborted) continue;
+          const record = { ...result, keepUntil: Number(result.checkedAt || 0) + lifetime };
+          const key = healthKey(bookmark);
           if (countBrokenInCache({ [key]: record }) && !countBrokenInCache({ [key]: cache[key] })) newBroken++;
           cache[key] = record;
           scanned++;
+          unsaved.push({ key, record });
         } catch (error) {
           logger?.warn?.('bg_health_scan_fetch_failed', { url: bookmark.url, message: error?.message || String(error) });
         }
+        // False means the results were cleared meanwhile.
+        if (unsaved.length >= BG_HEALTH_SCAN_SAVE_EVERY && !await save()) break;
       }
+      await save();
       await awaitPendingHealthWrites();
       const brokenNow = countBrokenInCache(cache);
       await saveBgHealthScanSettings({ lastRunAt: now(), lastBrokenCount: brokenNow });
       if (newBroken > 0) {
         try {
-          await createNotification(NOTIFICATION_ID, { type: 'basic', iconUrl: 'icons/icon-128.png', title: t('Bookmark Scope: new broken links found'), message: t('{{count}} bookmarks now appear broken. Open the dashboard to review and clean up.', { count: newBroken }) });
+          await createNotification(BG_HEALTH_SCAN_NOTIFICATION, { type: 'basic', iconUrl: 'icons/icon-128.png', title: t('Bookmark Scope: new broken links found'), message: t('{{count}} bookmarks now appear broken. Open the dashboard to review and clean up.', { count: newBroken }) });
         } catch (error) { logger?.warn?.('bg_health_scan_notification_failed', { message: error?.message || String(error) }); }
       }
       return { ran: true, scanned, broken: brokenNow, newBroken };

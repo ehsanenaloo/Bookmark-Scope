@@ -26,6 +26,7 @@ import { saveReviewReminderPreferences } from '../../src/services/preferences-se
 import { now } from '../../src/platform/time.js';
 import {
   AUTO_LOCALE,
+  formatDateTime,
   formatNumber,
   getLocaleOptions,
   initI18n,
@@ -124,9 +125,21 @@ function localizeStaticContent() {
 function setStatus(message) {
   el.status.textContent = message;
   window.clearTimeout(setStatus.timer);
-  setStatus.timer = window.setTimeout(() => {
-    el.status.textContent = '';
-  }, 2200);
+  setStatus.timer = window.setTimeout(showUnsaved, 2200);
+}
+
+// The form as it was loaded or saved, to tell whether the user changed anything since.
+let savedForm = '';
+function readForm() {
+  return JSON.stringify(Object.values(el).map((field) => [field?.value, field?.checked]));
+}
+
+function hasUnsavedChanges() {
+  return Boolean(savedForm) && readForm() !== savedForm;
+}
+
+function showUnsaved() {
+  el.status.textContent = hasUnsavedChanges() ? t('You have unsaved changes.') : '';
 }
 
 async function load() {
@@ -162,6 +175,7 @@ async function load() {
   applyTheme(el.themeMode.value);
   applyPalette(el.colorPalette.value);
   localizeStaticContent();
+  savedForm = readForm();
 }
 
 /**
@@ -178,12 +192,10 @@ async function updateBgScanStatus(settings) {
     el.bgScanStatus.textContent = t('Background scan is on. First scan will run shortly.');
     return;
   }
-  const last = new Date(settings.lastRunAt);
-  const lastStr = last.toLocaleString();
-  el.bgScanStatus.textContent = t(
-    'Last scan: {{when}}. {{broken}} bookmarks currently look broken.',
-    { when: lastStr, broken: settings.lastBrokenCount }
-  );
+  el.bgScanStatus.textContent = t('Last scan: {{when}}. Links that look broken: {{broken}}.', {
+    when: formatDateTime(settings.lastRunAt, { dateStyle: 'medium', timeStyle: 'short' }),
+    broken: formatNumber(settings.lastBrokenCount)
+  });
 }
 
 async function save(event) {
@@ -253,8 +265,9 @@ async function save(event) {
   applyPalette(el.colorPalette.value);
   populateSelects();
   localizeStaticContent();
+  savedForm = readForm();
   await logger.info('settings_saved', { localePreference: el.localePreference.value, themeMode: el.themeMode.value, bgScanEnabled: bgEnabled });
-  setStatus(t('Settings saved. The extension is slightly less feral now.'));
+  setStatus(t('Settings saved.'));
 }
 
 async function resetDefaults() {
@@ -263,10 +276,17 @@ async function resetDefaults() {
   await load();
   applyTheme(el.themeMode.value);
   await logger.info('settings_reset_to_defaults');
-  setStatus(t('Defaults restored. Back to sensible behavior.'));
+  setStatus(t('Defaults restored.'));
 }
 
 el.form.addEventListener('submit', save);
+el.form.addEventListener('input', () => {
+  window.clearTimeout(setStatus.timer);
+  showUnsaved();
+});
+window.addEventListener('beforeunload', (event) => {
+  if (hasUnsavedChanges()) event.preventDefault();
+});
 el.reset.addEventListener('click', resetDefaults);
 load();
 

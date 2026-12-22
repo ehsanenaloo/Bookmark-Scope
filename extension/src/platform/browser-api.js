@@ -153,12 +153,20 @@ export async function openSidePanel(windowId) {
   throw new Error('This browser has no side panel.');
 }
 
+/** Firefox for Android runs extensions but has no bookmarks API. */
+export function hasBookmarksApi() {
+  return Boolean(getChromeApi().bookmarks);
+}
+
 export function addBookmarkEventListeners(listeners) {
   const api = getChromeApi().bookmarks;
+  if (!api) return;
   if (listeners.created) api.onCreated.addListener(listeners.created);
   if (listeners.removed) api.onRemoved.addListener(listeners.removed);
   if (listeners.changed) api.onChanged.addListener(listeners.changed);
   if (listeners.moved) api.onMoved.addListener(listeners.moved);
+  // Sorting a folder by name in Chrome's bookmark manager. Firefox has no such event.
+  if (listeners.reordered && api.onChildrenReordered) api.onChildrenReordered.addListener(listeners.reordered);
   // Firefox does not implement bookmarks.onImportBegan/onImportEnded (its
   // imports fire onCreated for each node), so the event may be absent.
   if (listeners.importEnded && api.onImportEnded) api.onImportEnded.addListener(listeners.importEnded);
@@ -203,6 +211,14 @@ export async function moveBookmark(id, destination) {
 export async function getBookmark(id) {
   const [node] = await getChromeApi().bookmarks.get(id);
   return node || null;
+}
+
+export async function getBookmarkChildren(id) {
+  return getChromeApi().bookmarks.getChildren(id);
+}
+
+export async function getBookmarkSubTree(id) {
+  return getChromeApi().bookmarks.getSubTree(id);
 }
 
 export async function getBookmarkTree() {
@@ -269,7 +285,7 @@ export async function removeAllContextMenus() {
 }
 
 export function addContextMenuClickedListener(listener) {
-  getChromeApi().contextMenus.onClicked.addListener(listener);
+  getChromeApi().contextMenus?.onClicked.addListener(listener);
 }
 
 // ─── Browser detection ───────────────────────────────────────────────────────

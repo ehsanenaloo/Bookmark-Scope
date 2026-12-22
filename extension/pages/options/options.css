@@ -66,6 +66,7 @@ body[data-view="options"] {
   font-weight: var(--weight-semibold);
   color: var(--text);
 }
+.section-title + .settings-grid { margin-top: var(--space-4); }
 .section-copy {
   margin: var(--space-1) 0 var(--space-5);
   font-size: var(--text-sm);

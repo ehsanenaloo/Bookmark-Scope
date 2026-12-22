@@ -45,10 +45,19 @@ function isSameResourceUrl(finalUrl, requestedUrl) {
   }
 }
 
+// The site answered, but not whether the page exists: it wants a sign-in, refuses
+// automatic requests or limits them. The page may be fine in the browser.
+const NOT_CHECKABLE = {
+  401: 'The site asks for a sign-in.',
+  403: 'The site refused the check.',
+  429: 'The site limits automatic requests.'
+};
+
 export function classifyHealthResponse(response, requestedUrl, method) {
   const finalUrl = response.url || requestedUrl;
   const sameUrl = isSameResourceUrl(finalUrl, requestedUrl);
   if (response.status >= 500) return createHealthRecord(HEALTH_STATUSES.SERVER_ERROR, { statusCode: response.status, finalUrl, method });
+  if (NOT_CHECKABLE[response.status]) return createHealthRecord(HEALTH_STATUSES.UNKNOWN, { statusCode: response.status, finalUrl, method, error: NOT_CHECKABLE[response.status] });
   if (response.status >= 400) return createHealthRecord(HEALTH_STATUSES.BROKEN, { statusCode: response.status, finalUrl, method });
   if (response.redirected || !sameUrl) return createHealthRecord(HEALTH_STATUSES.REDIRECTED, { statusCode: response.status, finalUrl, method });
   return createHealthRecord(HEALTH_STATUSES.HEALTHY, { statusCode: response.status, finalUrl, method });

@@ -1,4 +1,5 @@
-import { queryTabs, createTab, createBookmark, removeBookmark, getRuntimeUrl, getBookmarkTree, getBookmarksManagerUrl } from '../platform/browser-api.js';
+import { queryTabs, createTab, createBookmark, removeBookmark, getRuntimeUrl, getBookmarkTree, getBookmarksManagerUrl, hasBookmarksApi } from '../platform/browser-api.js';
+import { NO_BOOKMARKS_API, featureText } from '../locales/feature-messages.js';
 import { loadPopupPreferences, savePopupPreferences, setPinOnboardingVisible } from '../services/preferences-service.js';
 import { isSupportNudgeDue, markSupportNudgeShown, optOutSupportNudge, readSupportNudge } from '../services/support-nudge-service.js';
 import { loadTagsMap, updateTagsMap, setTagsForBookmark } from '../services/tag-service.js';
@@ -28,15 +29,6 @@ export function createPopupActions(deps) {
     translateTree
   } = deps;
 
-  async function savePrefs() {
-    await savePopupPreferences({
-      mode: state.mode,
-      sort: state.sort,
-      ignoreQueryString: state.ignoreQueryString,
-      ignoreHashFragment: state.ignoreHashFragment
-    });
-  }
-
   async function loadPrefs() {
     const prefs = await loadPopupPreferences();
     state.mode = prefs.mode || MATCH_MODES.DOMAIN;
@@ -57,8 +49,20 @@ export function createPopupActions(deps) {
     state.target = tab?.url ? getMatchTarget(tab.url, getParseOptions()) : null;
   }
 
+  // What the lists were last built from. A tab change does not change the library, so nothing is built again.
+  let source = null;
+  let sourceDay = 0;
+  let calculated = null;
+  let lastSorted = null;
+
   async function loadBookmarks() {
-    state.allBookmarks = detectDuplicates(await getNormalizedBookmarks(getParseOptions()));
+    const bookmarks = await getNormalizedBookmarks(getParseOptions());
+    // The age of a bookmark is counted in days.
+    const day = Math.floor(Date.now() / 86400000);
+    if (bookmarks === source && day === sourceDay) return;
+    source = bookmarks;
+    sourceDay = day;
+    state.allBookmarks = detectDuplicates(bookmarks);
     // O(1) lookup set for "is the current tab bookmarked?" — used by the
     // header star button on every render. Cheaper than .some() across all
     // bookmarks once libraries grow past a few hundred entries.
@@ -74,6 +78,9 @@ export function createPopupActions(deps) {
   }
 
   function recalculate() {
+    const inputs = state.view === 'all' ? [state.allBookmarks, state.folderIds, state.query, state.sort] : null;
+    if (inputs && calculated?.every((value, index) => value === inputs[index])) return;
+    calculated = null;
     const candidates = scopeCandidates();
     if (!candidates) {
       state.scopeBookmarks = [];
@@ -95,7 +102,9 @@ export function createPopupActions(deps) {
     // Skip the standard sort when the result came from fuzzy mode — the
     // matcher already ranks by relevance, and re-sorting by title would
     // throw that away.
-    state.visibleBookmarks = fuzzy ? items : sortBookmarks(items, state.sort);
+    state.visibleBookmarks = fuzzy ? items : sortBookmarks(items, state.sort, lastSorted?.sort === state.sort ? lastSorted.items : null);
+    if (inputs && !state.query && !state.folderIds) lastSorted = { sort: state.sort, items: state.visibleBookmarks };
+    calculated = inputs;
   }
 
   async function refresh() {
@@ -107,21 +116,21 @@ export function createPopupActions(deps) {
 
   async function updateMode(mode) {
     state.mode = mode;
-    await savePrefs();
+    await savePopupPreferences({ mode });
     recalculate();
     deps.render();
   }
 
   async function updateSort(value) {
     state.sort = value;
-    await savePrefs();
+    await savePopupPreferences({ sort: value });
     recalculate();
     deps.render();
   }
 
   async function updateParsePreference(key, value) {
     state[key] = value;
-    await savePrefs();
+    await savePopupPreferences({ [key]: value });
     invalidateBookmarkCache();
     await refresh();
   }
@@ -338,8 +347,8 @@ export function createPopupActions(deps) {
     const section = create('div', 'section');
     section.append(
       create('h1', 'title', getAppTitle()),
-      create('div', 'subtitle', t('Popup hit a wall')),
-      create('div', 'empty-copy', error?.message || t('Unknown popup error'))
+      create('div', 'subtitle', featureText('Something went wrong.')),
+      create('div', 'empty-copy', hasBookmarksApi() ? error?.message || t('Unknown popup error') : featureText(NO_BOOKMARKS_API))
     );
     fallback.append(section);
     app.append(fallback);
@@ -347,7 +356,6 @@ export function createPopupActions(deps) {
   }
 
   return {
-    savePrefs,
     loadPrefs,
     getActiveContext,
     loadBookmarks,

@@ -135,7 +135,7 @@ Ja, nutze Rückgängig. Das Lesezeichen kommt mit seinen Tags in seinen Ordner z
 <details>
 <summary><b>Funktioniert sie mit anderen Lesezeichen-Managern?</b></summary>
 
-Du kannst aus Chrome, Edge, Firefox, Safari und Brave (die Datei `bookmarks.html`), Pocket, Pinboard, Raindrop.io sowie aus CSV- und JSON-Dateien importieren. Importe sind flach: Ordner werden als Pfad angezeigt, aber nicht angelegt.
+Du kannst aus Chrome, Edge, Firefox, Safari und Brave (die Datei `bookmarks.html`), Pocket, Pinboard, Raindrop.io sowie aus CSV- und JSON-Dateien importieren. Ein Import kann die Ordner der Datei neu anlegen oder alles in einen Ordner legen.
 </details>
 
 <details>

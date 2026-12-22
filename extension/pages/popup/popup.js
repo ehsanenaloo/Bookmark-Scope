@@ -18,7 +18,7 @@ import { getMatchTarget, matchesMode } from '../../src/core/url-utils.js';
 import { applyTheme, applyPalette, loadStoredTheme, loadStoredPalette, saveThemeMode, saveColorPalette, watchSystemTheme } from '../../src/ui/theme-utils.js';
 import { createIconButton, iconSvg, createIconElement } from '../../src/ui/icon-system.js';
 import { formatNumber, hasSourceMessage, initI18n, t, translateTree } from '../../src/locales/i18n.js';
-import { createFaviconNode, debounce, trapFocus } from '../../src/ui/ui-utils.js';
+import { createFaviconNode, debounce, rememberFocus, trapFocus, clearForRedraw } from '../../src/ui/ui-utils.js';
 import { createPopupActions } from '../../src/popup/actions.js';
 import { createPopupFooter } from '../../src/popup/footer.js';
 import { createPopupHeaderOverlays } from '../../src/popup/header-overlays.js';
@@ -156,7 +156,8 @@ function render(options = {}) {
   const selectionEnd = Number.isInteger(options.selectionEnd) ? options.selectionEnd : selectionStart;
 
   headerOverlays.detachPopupMenuDismissHandlers();
-  app.textContent = '';
+  const restoreFocus = rememberFocus(app);
+  clearForRedraw(app, state.toast);
   footerRefs.shell = null;
   footerRefs.panelBody = null;
   footerRefs.panelControls = null;
@@ -168,7 +169,7 @@ function render(options = {}) {
   matchesToast.renderMatches(content);
   shell.append(content);
   footer.renderFooter(shell);
-  app.append(shell);
+  app.prepend(shell);
   headerOverlays.createAboutModal(app);
   headerOverlays.createPinOnboardingModal(app);
   headerOverlays.createSupportNudgeModal(app);
@@ -187,6 +188,7 @@ function render(options = {}) {
       searchRef.setSelectionRange(safeStart, safeEnd);
     }
   }
+  restoreFocus();
 }
 
 /**
@@ -204,9 +206,6 @@ function renderContentOnly(options = {}) {
     contentEl.textContent = '';
     matchesToast.renderMatches(contentEl);
 
-    // Replace toast (appended directly to app, outside shell)
-    const existingToast = app.querySelector('.toast');
-    if (existingToast) existingToast.remove();
     matchesToast.renderToast(app);
 
     translateTree(app);

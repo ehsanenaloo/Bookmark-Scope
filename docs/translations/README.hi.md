@@ -135,7 +135,7 @@ Firefox बंद होने पर temporary add-on हटा देता �
 <details>
 <summary><b>क्या यह दूसरे बुकमार्क मैनेजर के साथ काम करता है?</b></summary>
 
-आप Chrome, Edge, Firefox, Safari और Brave (`bookmarks.html` फ़ाइल), Pocket, Pinboard, Raindrop.io, और CSV तथा JSON फ़ाइलों से import कर सकते हैं। Import सपाट होता है: फ़ोल्डर रास्ते की तरह दिखते हैं, पर बनाए नहीं जाते।
+आप Chrome, Edge, Firefox, Safari और Brave (`bookmarks.html` फ़ाइल), Pocket, Pinboard, Raindrop.io, और CSV तथा JSON फ़ाइलों से import कर सकते हैं। Import फ़ाइल के फ़ोल्डर फिर से बना सकता है, या सब कुछ एक ही फ़ोल्डर में रख सकता है।
 </details>
 
 <details>

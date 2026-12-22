@@ -135,7 +135,7 @@ Oui, utilisez Annuler. Le marque-page revient dans son dossier avec ses étiquet
 <details>
 <summary><b>Fonctionne-t-elle avec d'autres gestionnaires de marque-pages ?</b></summary>
 
-Vous pouvez importer depuis Chrome, Edge, Firefox, Safari et Brave (le fichier `bookmarks.html`), Pocket, Pinboard, Raindrop.io, ainsi que des fichiers CSV et JSON. Les imports sont à plat : les dossiers apparaissent sous forme de chemin, mais ne sont pas créés.
+Vous pouvez importer depuis Chrome, Edge, Firefox, Safari et Brave (le fichier `bookmarks.html`), Pocket, Pinboard, Raindrop.io, ainsi que des fichiers CSV et JSON. Un import peut recréer les dossiers du fichier ou tout placer dans un seul dossier.
 </details>
 
 <details>

@@ -135,7 +135,7 @@ Bookmark Scope は、2 つのツールでこの問題を解決します。**ポ�
 <details>
 <summary><b>ほかのブックマーク管理ツールとも使えますか?</b></summary>
 
-Chrome、Edge、Firefox、Safari、Brave(`bookmarks.html` ファイル)、Pocket、Pinboard、Raindrop.io、CSV と JSON のファイルから取り込めます。取り込みはフラットです。フォルダーはパスとして表示されますが、作成はされません。
+Chrome、Edge、Firefox、Safari、Brave(`bookmarks.html` ファイル)、Pocket、Pinboard、Raindrop.io、CSV と JSON のファイルから取り込めます。取り込み時に、ファイル内のフォルダーを作り直すことも、すべてを1つのフォルダーに入れることもできます。
 </details>
 
 <details>

@@ -1,7 +1,9 @@
 import { MATCH_MODES, POPUP_MAX_ROWS, POPUP_ROW_LIMIT_UNLIMITED } from '../core/constants.js';
 import { getBookmarksManagerUrl } from '../platform/browser-api.js';
 import { describeBookmarkUrl } from './url-label.js';
+import { announce, updateToast } from '../ui/ui-utils.js';
 import { featureText } from '../locales/feature-messages.js';
+import { joinParts } from '../locales/i18n.js';
 
 const SCROLL_LOAD_MARGIN_PX = 240;
 
@@ -42,14 +44,14 @@ export function createPopupMatchesToast(deps) {
   function renderCompactReview() {
     const dupGroups = duplicateGroupsCount(state.scopeBookmarks);
     const issues = [];
-    if (dupGroups) issues.push(t('{{count}} dup', { count: formatNumber(dupGroups) }));
+    if (dupGroups) issues.push(t('{{count}} duplicate', { count: formatNumber(dupGroups) }));
     if (state.scopeSummary.oldCount) issues.push(t('{{count}} old', { count: formatNumber(state.scopeSummary.oldCount) }));
     if (state.scopeSummary.untitledCount) issues.push(t('{{count}} untitled', { count: formatNumber(state.scopeSummary.untitledCount) }));
     if (state.scopeSummary.titleCollisionCount) issues.push(t('{{count}} collisions', { count: formatNumber(state.scopeSummary.titleCollisionCount) }));
     if (!issues.length) return null;
     const line = create('div', 'compact-review-line compact-review-line-inline');
     line.append(create('span', 'review-dot', '•'));
-    line.append(create('div', 'helper', t('Needs review: {{issues}}', { issues: issues.join(' · ') })));
+    line.append(create('div', 'helper', t('Needs review: {{issues}}', { issues: joinParts(issues) })));
     return line;
   }
 
@@ -64,8 +66,36 @@ export function createPopupMatchesToast(deps) {
     return create('div', `chip${tone ? ` ${tone}` : ''}`, label);
   }
 
-  function renderItem(bookmark) {
+  function createEmpty(title, copy, buttons) {
+    const empty = create('div', 'empty');
+    empty.append(create('div', 'empty-title', title));
+    if (copy) empty.append(create('div', 'empty-copy', copy));
+    for (const [label, handler] of buttons) {
+      const button = create('button', 'button ghost-button', label);
+      button.type = 'button';
+      button.addEventListener('click', handler);
+      empty.append(button);
+    }
+    return empty;
+  }
+
+  function createListEmpty() {
+    if (state.query) {
+      return createEmpty(featureText('No bookmarks match this filter.'), '', [[t('Clear search'), () => {
+        state.query = '';
+        actions.recalculate();
+        deps.render({ preserveSearchFocus: true, selectionStart: 0, selectionEnd: 0 });
+      }]]);
+    }
+    if (isLibraryView()) return createEmpty(state.allBookmarks.length ? featureText('No bookmarks match this filter.') : t('No bookmarks yet'), '', []);
+    return createEmpty(t('No bookmarks for {{mode}}', { mode: modeLabel(state.mode).toLowerCase() }), '', [[t('Bookmark current page'), () => actions.bookmarkCurrentPage()]]);
+  }
+
+  function renderItem(bookmark, { inFolderTree = false } = {}) {
     const item = create('div', 'item');
+    // The buttons of every row have the same names, so the row says which bookmark they belong to.
+    item.setAttribute('role', 'group');
+    item.setAttribute('aria-label', bookmark.title || bookmark.url);
     const top = create('div', 'item-top');
     const main = create('div', 'item-main');
     const favicon = createFaviconNode(bookmark, create);
@@ -94,10 +124,13 @@ export function createPopupMatchesToast(deps) {
       url.title = bookmark.url || '';
       body.append(url);
     }
-    const path = create('div', 'item-path', bookmark.path || t('Root'));
-    path.dir = 'auto';
-    path.title = bookmark.path || t('Root');
-    body.append(path);
+    // Under its own folder in the tree the path would only repeat the row above.
+    if (!inFolderTree) {
+      const path = create('div', 'item-path', bookmark.path || t('Root'));
+      path.dir = 'auto';
+      path.title = bookmark.path || t('Root');
+      body.append(path);
+    }
 
     const actionsWrap = create('div', 'item-actions');
     const folder = createIconButton('folder', t('Show in bookmarks'), 'icon-button');
@@ -132,9 +165,7 @@ export function createPopupMatchesToast(deps) {
   function renderMatches(root) {
     const section = create('div', 'section popup-home');
     if (!isLibraryView() && !state.target?.valid) {
-      const empty = create('div', 'empty');
-      empty.append(create('div', 'metric-value', t('No scope')), create('div', 'empty-copy', t('Chrome internal pages are goblins. Use a normal site.')));
-      section.append(empty);
+      section.append(createEmpty(t('This page is not supported'), t('Open a website to see its bookmarks here.'), []));
       root.append(section);
       return;
     }
@@ -151,6 +182,7 @@ export function createPopupMatchesToast(deps) {
     const debouncedSearch = debounce((selStart, selEnd) => {
       actions.recalculate();
       deps.render({ preserveSearchFocus: true, selectionStart: selStart, selectionEnd: selEnd });
+      announce(t('{{shown}} shown · {{total}} total', { shown: formatNumber(state.visibleBookmarks.length), total: formatNumber(state.scopeBookmarks.length) }));
     }, 150);
 
     search.addEventListener('input', (event) => {
@@ -196,9 +228,7 @@ export function createPopupMatchesToast(deps) {
     if (state.groupByFolder && deps.renderFolderTree && deps.renderFolderTree(list)) {
       // grouped by folder by the side panel
     } else if (!state.visibleBookmarks.length) {
-      const empty = create('div', 'empty');
-      empty.append(create('div', 'metric-value', formatNumber(0)), create('div', 'empty-copy', isLibraryView() ? featureText('No bookmarks match this filter.') : t('No bookmarks for {{mode}} after this filter.', { mode: modeLabel(state.mode).toLowerCase() })));
-      list.append(empty);
+      list.append(createListEmpty());
     } else {
       let rendered = 0;
       const total = state.visibleBookmarks.length;
@@ -211,8 +241,9 @@ export function createPopupMatchesToast(deps) {
         list.append(fragment);
       };
       appendBatch();
+      while (lazyLoad && rendered < total && rendered < (state.restoreRowCount || 0)) appendBatch();
       if (rendered < total && !lazyLoad) {
-        list.append(create('div', 'helper', t('Showing {{shown}} of {{count}}. Open the dashboard for the full library console.', { shown: formatNumber(rendered), count: formatNumber(total) })));
+        list.append(create('div', 'helper', t('Showing {{shown}} of {{count}}. Open the dashboard to see all.', { shown: formatNumber(rendered), count: formatNumber(total) })));
       } else if (rendered < total) {
         list.addEventListener('scroll', () => {
           if (rendered < total && list.scrollHeight - list.scrollTop - list.clientHeight < SCROLL_LOAD_MARGIN_PX) appendBatch();
@@ -225,7 +256,10 @@ export function createPopupMatchesToast(deps) {
   }
 
   function renderToast(root) {
-    if (!state.toast) return;
+    updateToast(root, state.toast, createToastNode);
+  }
+
+  function createToastNode() {
     const toast = create('div', `toast${state.toast.error ? ' error' : ''}`);
     toast.setAttribute('role', 'alert');
     toast.setAttribute('aria-live', 'assertive');
@@ -242,7 +276,7 @@ export function createPopupMatchesToast(deps) {
       });
       toast.append(action);
     }
-    root.append(toast);
+    return toast;
   }
 
   return { modeLabel, duplicateGroupsCount, renderMatches, renderToast, renderItem };

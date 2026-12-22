@@ -275,6 +275,21 @@ export async function updateTagsMap(mutator) {
   });
 }
 
+/**
+ * Drops the tags of removed bookmarks. The stored map is enough for that, so the
+ * bookmark tree is not read and nothing is written when no tag is affected.
+ */
+export async function removeStoredTags(ids) {
+  return withStorageLock(async () => {
+    const map = await loadTagsMap();
+    const tagged = ids.map(String).filter((id) => Object.hasOwn(map, id));
+    if (!tagged.length) return false;
+    for (const id of tagged) delete map[id];
+    await setLocalStorage({ [STORAGE_KEYS.TAGS_BY_BOOKMARK]: map });
+    return true;
+  });
+}
+
 // Apply only changed IDs from a known snapshot. Never replace unrelated data
 // with a page's stale full-map snapshot.
 export async function saveTagsMap(map, previousMap) {

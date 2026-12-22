@@ -14,7 +14,7 @@ export function createRenderTools(deps) {
     getRuntimeUrl,
     getCleanupSummary,
     getHealthRecord,
-    handleOpen,
+    handleOpenMany,
     buildInspectButton,
     inspectBookmarksHealth,
     renderItem,
@@ -74,6 +74,10 @@ export function createRenderTools(deps) {
       wrap.append(createGroupMetricBadge(t('{{count}} old', { count: formatNumber(cleanup.oldCount) }), 'status-old'));
     }
 
+    if (health.notChecked) {
+      wrap.append(createGroupMetricBadge(`${t('Could not check')}: ${formatNumber(health.notChecked)}`, 'bookmark-group-metric-neutral'));
+    }
+
     if (!wrap.childElementCount) {
       wrap.append(createGroupMetricBadge(t('No issues'), 'bookmark-group-metric-neutral'));
     }
@@ -81,19 +85,31 @@ export function createRenderTools(deps) {
     return wrap;
   }
 
-  async function openGroupBookmarks(group) {
-    for (const bookmark of group.items) {
-      if (bookmark?.url) await handleOpen(bookmark.url);
-    }
-  }
-
   function inspectGroupBookmarks(group) {
     inspectBookmarksHealth(group.items, { contextLabel: t('{{label}} group', { label: group.label }) });
   }
 
-  function renderBookmarkGroup(group) {
+  /**
+   * Flattens the groups into list rows: one header row per group, then its
+   * bookmarks unless the group is collapsed. The virtual list can then draw only
+   * the rows on screen, whatever the size of a group.
+   */
+  function buildGroupRows(groups) {
+    const rows = [];
+    groups.forEach((group, index) => {
+      rows.push({ id: `group:${group.key}`, group, first: index === 0 });
+      if (!isGroupCollapsed(group.key)) for (const bookmark of group.items) rows.push({ id: bookmark.id, bookmark });
+    });
+    return rows;
+  }
+
+  function renderGroupRow(row) {
+    return row.group ? renderBookmarkGroup(row.group, row.first) : renderItem(row.bookmark);
+  }
+
+  function renderBookmarkGroup(group, first = true) {
     const collapsed = isGroupCollapsed(group.key);
-    const section = create('section', `bookmark-group bookmark-group-${group.tone}${collapsed ? ' is-collapsed' : ''}`);
+    const section = create('section', `bookmark-group bookmark-group-${group.tone}${collapsed ? ' is-collapsed' : ''}${first ? '' : ' has-divider'}`);
     section.dataset.groupKey = group.key;
     const header = create('div', 'bookmark-group-header');
     const copy = create('div', 'bookmark-group-copy');
@@ -112,7 +128,7 @@ export function createRenderTools(deps) {
     titleRow.append(
       toggle,
       create('div', 'bookmark-group-title', group.label),
-      create('span', 'bookmark-group-count', String(group.items.length))
+      create('span', 'bookmark-group-count', formatNumber(group.items.length))
     );
 
     const metaRow = create('div', 'bookmark-group-meta-row');
@@ -135,20 +151,13 @@ export function createRenderTools(deps) {
     const openButton = create('button', 'ghost-button compact-list-button bookmark-group-open', t('Open group'));
     openButton.type = 'button';
     openButton.disabled = group.items.length === 0;
-    openButton.addEventListener('click', async () => { await openGroupBookmarks(group); });
+    openButton.addEventListener('click', () => handleOpenMany(group.items));
 
     actions.append(selectButton, inspectButton, openButton);
 
     header.append(copy, actions);
     if (attachGroupDropTarget) attachGroupDropTarget(header, group);
     section.append(header);
-
-    if (!collapsed) {
-      const list = create('div', 'bookmark-group-list');
-      group.items.forEach((bookmark) => list.append(renderItem(bookmark)));
-      section.append(list);
-    }
-
     return section;
   }
 
@@ -317,10 +326,11 @@ export function createRenderTools(deps) {
               : '';
       const button = create('button', `filter-chip dashboard-filter-chip${state.cleanupFilter === value ? ' active' : ''}${toneClass}`);
       button.type = 'button';
-      button.title = `${label}: ${getCleanupCount(value)}`;
+      button.setAttribute('aria-pressed', state.cleanupFilter === value ? 'true' : 'false');
+      button.title = `${label}: ${formatNumber(getCleanupCount(value))}`;
       button.append(
         create('span', 'filter-chip-label', label),
-        create('span', 'filter-chip-count', String(getCleanupCount(value)))
+        create('span', 'filter-chip-count', formatNumber(getCleanupCount(value)))
       );
       button.addEventListener('click', () => setCleanupFilter(value));
       filters.append(button);
@@ -361,7 +371,7 @@ export function createRenderTools(deps) {
     const openSelected = create('button', 'ghost-button', t('Open'));
     openSelected.type = 'button';
     openSelected.disabled = state.selectedIds.size === 0;
-    openSelected.addEventListener('click', async () => { for (const bookmark of resolveSelectedBookmarks()) await handleOpen(bookmark.url); });
+    openSelected.addEventListener('click', () => handleOpenMany(resolveSelectedBookmarks()));
     const deleteSelected = create('button', 'ghost-button danger-button', t('Delete'));
     deleteSelected.type = 'button';
     deleteSelected.disabled = state.selectedIds.size === 0;
@@ -376,6 +386,7 @@ export function createRenderTools(deps) {
     renderToolbar,
     renderBulkBar,
     renderGroupDisplayControl,
-    renderBookmarkGroup
+    buildGroupRows,
+    renderGroupRow
   };
 }

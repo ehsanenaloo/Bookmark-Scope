@@ -137,7 +137,7 @@ Firefox افزونه‌های موقت را با بسته شدن حذف می‌�
 <details>
 <summary><b>با مدیرهای بوکمارک دیگر کار می‌کند؟</b></summary>
 
-می‌توانید از Chrome، Edge، Firefox، Safari و Brave (فایل `bookmarks.html`)، Pocket، Pinboard، Raindrop.io و فایل‌های CSV و JSON وارد کنید. درون‌ریزی تخت است: پوشه‌ها به شکل مسیر نشان داده می‌شوند ولی ساخته نمی‌شوند.
+می‌توانید از Chrome، Edge، Firefox، Safari و Brave (فایل `bookmarks.html`)، Pocket، Pinboard، Raindrop.io و فایل‌های CSV و JSON وارد کنید. درون‌ریزی می‌تواند پوشه‌های فایل را دوباره بسازد یا همه‌چیز را در یک پوشه بگذارد.
 </details>
 
 <details>

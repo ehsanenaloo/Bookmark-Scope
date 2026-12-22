@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 Ehsan Enaloo. Released under the MIT License. */
 import { getBookmarkTree } from '../platform/browser-api.js';
-import { parseUrlSafe } from '../core/url-utils.js';
+import { getNearPageKey, hasTrackingParameters, parseUrlSafe } from '../core/url-utils.js';
 import { TAG_MAX_PER_BOOKMARK } from '../core/constants.js';
 import { loadTagsMap, normaliseTag, normaliseTagList, updateTagsMap } from './tag-service.js';
 
@@ -15,16 +15,22 @@ export function flattenLiveTree(tree) {
     visit(node.children,[path,node.title].filter(Boolean).join(' / '),blocked,false);
   }};visit(tree);return result;
 }
-export function urlIdentity(url, options={}) { const parsed=parseUrlSafe(url,options); return parsed.valid ? parsed.normalizedPageKey : String(url); }
+/** `options.near` selects the looser identity that is used to find near duplicates. */
+export function urlIdentity(url, options={}) { if(options.near)return getNearPageKey(url); const parsed=parseUrlSafe(url,options); return parsed.valid ? parsed.normalizedPageKey : String(url); }
 function checkedTags(tags) {
   const normalized=[...new Set(tags.map(normaliseTag).filter(Boolean))];
   if(normalized.length > TAG_MAX_PER_BOOKMARK) throw new Error('Tag limit exceeded; no changes applied.');
   return normalized;
 }
+// Of near duplicates the https address without tracking parameters is the better one to keep.
+const addressQuality = url => (String(url).startsWith('https:') ? 2 : 0) + (hasTrackingParameters(url) ? 0 : 1);
 export function buildDuplicatePreview(bookmarks,tags,options={},strategy='keep-newest') {
   const grouped=new Map();
   for(const bookmark of bookmarks){const key=urlIdentity(bookmark.url,options);const list=grouped.get(key)||[];list.push(bookmark);grouped.set(key,list);}
-  return [...grouped].filter(([,rows])=>rows.length>1).map(([key,rows])=>({key,rows:rows.map(row=>({...row,tags:[...(tags[row.id]||[])]})),survivorId:[...rows].sort((a,b)=>(a.dateAdded||0)-(b.dateAdded||0))[strategy==='keep-oldest'?0:rows.length-1].id}));
+  // Exact duplicates have their own view, so a near group needs at least two different addresses.
+  const wanted=rows=>rows.length>1 && (!options.near || new Set(rows.map(row=>urlIdentity(row.url,{...options,near:false}))).size>1);
+  const best=rows=>{if(!options.near)return rows;const top=Math.max(...rows.map(row=>addressQuality(row.url)));return rows.filter(row=>addressQuality(row.url)===top);};
+  return [...grouped].filter(([,rows])=>wanted(rows)).map(([key,rows])=>({key,rows:rows.map(row=>({...row,tags:[...(tags[row.id]||[])]})),survivorId:[...best(rows)].sort((a,b)=>(a.dateAdded||0)-(b.dateAdded||0)).at(strategy==='keep-oldest'?0:-1).id}));
 }
 export async function prepareDuplicateMerge(groups,options={}) {
   groups=structuredClone(groups);

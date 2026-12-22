@@ -113,8 +113,10 @@
 html[dir="rtl"] .item-actions { margin: -2px 0 0 -4px; }
 .item-actions .icon-button { width: 28px; height: 28px; border-radius: var(--radius-sm); }
 .item-actions .icon-button:hover:not(:disabled) { background: var(--pressed); }
-@media (hover: hover) {
-  .item:not(:hover):not(:focus-within) .item-actions { opacity: 0; }
+/* Hidden buttons give their room to the title. They stay in the tab order. */
+.item-top { position: relative; min-height: 26px; }
+@media (hover: hover) and (pointer: fine) {
+  .item:not(:hover):not(:focus-within) .item-actions { position: absolute; inset-block-start: 0; inset-inline-end: 0; opacity: 0; }
 }
 
 .badges {

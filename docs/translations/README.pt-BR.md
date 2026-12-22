@@ -135,7 +135,7 @@ Sim, use Desfazer. O favorito volta para a pasta dele com as tags. Os navegadore
 <details>
 <summary><b>Funciona com outros gerenciadores de favoritos?</b></summary>
 
-Você pode importar do Chrome, Edge, Firefox, Safari e Brave (o arquivo `bookmarks.html`), do Pocket, Pinboard, Raindrop.io, e de arquivos CSV e JSON. As importações são planas: as pastas aparecem como um caminho, mas não são criadas.
+Você pode importar do Chrome, Edge, Firefox, Safari e Brave (o arquivo `bookmarks.html`), do Pocket, Pinboard, Raindrop.io, e de arquivos CSV e JSON. Uma importação pode recriar as pastas do arquivo ou colocar tudo em uma única pasta.
 </details>
 
 <details>

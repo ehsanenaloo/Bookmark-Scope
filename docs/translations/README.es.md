@@ -135,7 +135,7 @@ Sí, usa Deshacer. El marcador vuelve a su carpeta con sus etiquetas. Los navega
 <details>
 <summary><b>¿Funciona con otros gestores de marcadores?</b></summary>
 
-Puedes importar desde Chrome, Edge, Firefox, Safari y Brave (el archivo `bookmarks.html`), Pocket, Pinboard, Raindrop.io, y archivos CSV y JSON. Las importaciones son planas: las carpetas se muestran como una ruta, pero no se crean.
+Puedes importar desde Chrome, Edge, Firefox, Safari y Brave (el archivo `bookmarks.html`), Pocket, Pinboard, Raindrop.io, y archivos CSV y JSON. Una importación puede volver a crear las carpetas del archivo o ponerlo todo en una sola carpeta.
 </details>
 
 <details>

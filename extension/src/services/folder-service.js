@@ -159,16 +159,29 @@ export async function executeMoves(api, nodes, moveIds, destId) {
 export async function undoMoves(api, readNodes, applied) {
   const remaining = [];
   const ordered = [...applied].sort((a, b) => String(a.fromParentId).localeCompare(String(b.fromParentId)) || a.fromIndex - b.fromIndex);
+  // The tree is read once and kept up to date here. It is read again only when a
+  // move fails, because something else may have changed the folders meanwhile.
+  let nodes = null;
+  const restore = async (entry) => {
+    nodes ||= await readNodes();
+    const current = nodes.get(entry.id);
+    const parent = nodes.get(entry.fromParentId);
+    if (!current || !parent || !parent.isFolder) throw new Error('Original folder is gone.');
+    const siblings = parent.children.filter((id) => id !== entry.id);
+    const index = Math.min(entry.fromIndex, siblings.length);
+    await api.moveBookmark(entry.id, { parentId: entry.fromParentId, index });
+    const previous = nodes.get(current.parentId);
+    if (previous) previous.children = previous.children.filter((id) => id !== entry.id);
+    siblings.splice(index, 0, entry.id);
+    parent.children = siblings;
+    current.parentId = entry.fromParentId;
+  };
   for (const entry of ordered) {
     try {
-      const nodes = await readNodes();
-      const current = nodes.get(entry.id);
-      const parent = nodes.get(entry.fromParentId);
-      if (!current || !parent || !parent.isFolder) throw new Error('Original folder is gone.');
-      const siblings = parent.children.filter((id) => id !== entry.id).length;
-      await api.moveBookmark(entry.id, { parentId: entry.fromParentId, index: Math.min(entry.fromIndex, siblings) });
-    } catch (error) {
-      remaining.push(entry);
+      await restore(entry);
+    } catch {
+      nodes = null;
+      try { await restore(entry); } catch { nodes = null; remaining.push(entry); }
     }
   }
   return { remaining };

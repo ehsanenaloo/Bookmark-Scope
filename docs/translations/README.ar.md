@@ -137,7 +137,7 @@
 <details>
 <summary><b>هل تعمل مع مديري الإشارات المرجعية الآخرين؟</b></summary>
 
-يمكنك الاستيراد من Chrome وEdge وFirefox وSafari وBrave (ملف `bookmarks.html`) ومن Pocket وPinboard وRaindrop.io وملفات CSV وJSON. الاستيراد مسطّح: تظهر المجلدات على شكل مسار لكنها لا تُنشأ.
+يمكنك الاستيراد من Chrome وEdge وFirefox وSafari وBrave (ملف `bookmarks.html`) ومن Pocket وPinboard وRaindrop.io وملفات CSV وJSON. يمكن للاستيراد أن يعيد إنشاء مجلدات الملف، أو أن يضع كل شيء في مجلد واحد.
 </details>
 
 <details>

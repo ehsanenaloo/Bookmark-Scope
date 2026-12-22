@@ -6,6 +6,37 @@ The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+## [5.4.0] - 2026-12-22
+
+### Added
+
+- **Backups** in the Tools menu keeps up to seven snapshots in your browser, by hand or every day, week or month. It is off until you turn it on.
+- **Near duplicates** finds copies of a page that differ only in http or https, www or tracking parameters.
+- An import can recreate the folders of the file. Pocket's CSV export can be imported too.
+- **Remove site access** takes back the access that you gave for link checks.
+
+### Changed
+
+- The menus of the popup and the dashboard have a new, matching look.
+- The side panel, grouped views, large imports and restores are much faster in large libraries.
+- The texts of all newer features are translated in all languages.
+- Better support for screen readers, the keyboard, high contrast and zoom up to 400 %.
+- Search ignores accents and treats Arabic and Persian forms of a letter, and their digits, as the same.
+- Link checks send no cookies and no referrer. Links that ask for a sign-in or refuse automatic checks show **Could not check** and are no longer called broken.
+- Opening many bookmarks at once uses background tabs, asks first above 10 and stops at 100.
+- Messages are clearer, **Enter** saves an edited bookmark, and Options warns you about unsaved changes.
+
+### Fixed
+
+- White site icons can be seen in the light theme, and black ones in the dark theme.
+- **Undo** no longer misses a click when the list is updated at the same moment, and **Repair redirected** offers it too.
+- An open dashboard no longer puts back old values of settings that you changed in Options.
+- Tags with spaces stay whole when you import from Raindrop or Pocket.
+- The `health:` search also finds results of earlier and scheduled link scans.
+- The **Rate** link opens the store of the browser in use.
+- The keys 1, 2 and 3 no longer empty the dashboard list, and typing in a field no longer runs shortcuts.
+- In right-to-left languages, titles and addresses stand next to their icon.
+
 ## [5.3.0] - 2026-10-29
 
 ### Added
@@ -278,7 +309,8 @@ Known limitations:
 
 - Several smaller bug fixes.
 
-[Unreleased]: https://github.com/ehsanenaloo/Bookmark-Scope/compare/v5.3.0...main
+[Unreleased]: https://github.com/ehsanenaloo/Bookmark-Scope/compare/v5.4.0...main
+[5.4.0]: https://github.com/ehsanenaloo/Bookmark-Scope/compare/v5.3.0...v5.4.0
 [5.3.0]: https://github.com/ehsanenaloo/Bookmark-Scope/compare/v5.2.2...v5.3.0
 [5.2.2]: https://github.com/ehsanenaloo/Bookmark-Scope/compare/v5.2.1...v5.2.2
 [5.2.1]: https://github.com/ehsanenaloo/Bookmark-Scope/compare/v5.2.0...v5.2.1

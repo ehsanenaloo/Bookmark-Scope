@@ -2,7 +2,7 @@
 import { STORAGE_KEYS, OPTIONAL_HOST_PATTERNS, HEALTH_SCAN_LOCK_NAME } from '../core/constants.js';
 import { containsPermissions } from '../platform/browser-api.js';
 import { getLocalStorage, setLocalStorage, withStorageLock } from './storage-service.js';
-import { getHealthCacheGeneration, writeHealthRecords } from './health-cache-service.js';
+import { getHealthCacheGeneration, loadHealthCache, writeHealthRecords } from './health-cache-service.js';
 import { shouldSkipHealthCheck } from '../background/health-check.js';
 import { urlIdentity } from './maintenance-preview-service.js';
 
@@ -12,7 +12,9 @@ import { urlIdentity } from './maintenance-preview-service.js';
  * Format 2 keeps two storage records so progress is cheap to save:
  *   healthScanJob      small progress record, rewritten at every checkpoint:
  *                      { version: 2, id, createdAt, updatedAt, status, total,
- *                        cursor, counts, lastError, failedAt }
+ *                        cursor, counts, lastError, failedAt, notKept }
+ *                      notKept: results of a completed scan that the health
+ *                      cache could not keep (see limitHealthRecords)
  *   healthScanTargets  { jobId, targets: [{ key, url }] }, written once when the
  *                      job is created and cleared when it completes or is canceled.
  * Targets are scanned in order and checkpoints advance a single cursor, so the
@@ -34,6 +36,9 @@ export const SCAN_MAX_TARGETS = 50000;
 // that is not in the cache.
 export const SCAN_CHECKPOINT_RECORDS = 20;
 export const SCAN_CHECKPOINT_MS = 3000;
+// Every checkpoint stores the whole health cache again, so a large scan saves less often.
+const SCAN_CHECKPOINT_MAX_FACTOR = 5;
+const checkpointFactor = total => Math.min(SCAN_CHECKPOINT_MAX_FACTOR, Math.max(1, total / 200 / SCAN_CHECKPOINT_RECORDS));
 const STATUSES = ['ready', 'running', 'paused', 'failed', 'canceled', 'completed'];
 const FINAL_STATUSES = ['canceled', 'completed'];
 
@@ -178,6 +183,7 @@ export async function runScanJob(id, { fetchHealth, onProgress = () => {}, shoul
     let position = job.cursor;
     const counts = { ...job.counts };
     let lastCheckpoint = Date.now();
+    const factor = checkpointFactor(targets.length);
 
     async function checkpoint() {
       if (!batch.length) return true;
@@ -186,8 +192,14 @@ export async function runScanJob(id, { fetchHealth, onProgress = () => {}, shoul
       lastCheckpoint = Date.now();
       const written = await writeHealthRecords(records, generation);
       if (!written) { await controlScanJob(id, 'paused'); return false; }
+      let notKept = 0;
+      if (position >= targets.length) {
+        const cache = await loadHealthCache();
+        notKept = targets.filter(target => !Object.hasOwn(cache, target.key)).length;
+      }
       job = await mutateJob(id, latest => {
         if (FINAL_STATUSES.includes(latest.status)) return;
+        if (notKept) latest.notKept = notKept;
         latest.cursor = position;
         latest.counts = { ...counts };
         if (latest.cursor >= latest.total && ['running', 'paused'].includes(latest.status)) latest.status = 'completed';
@@ -209,7 +221,7 @@ export async function runScanJob(id, { fetchHealth, onProgress = () => {}, shoul
         position = index + 1;
         counts[record.status] = (counts[record.status] || 0) + 1;
         const last = position >= targets.length;
-        if (last || batch.length >= SCAN_CHECKPOINT_RECORDS || Date.now() - lastCheckpoint >= SCAN_CHECKPOINT_MS) {
+        if (last || batch.length >= SCAN_CHECKPOINT_RECORDS * factor || Date.now() - lastCheckpoint >= SCAN_CHECKPOINT_MS * factor) {
           if (!await checkpoint()) break;
         }
         await onProgress({ ...job, status: 'running', cursor: position, counts: { ...counts } });

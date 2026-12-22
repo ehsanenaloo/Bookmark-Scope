@@ -92,6 +92,9 @@ function createReminderSlice() {
 function createUiSlice() {
   return {
     editingBookmarkId: null,
+    // Text typed but not saved yet, kept so a redraw of the list does not lose it.
+    editDraft: null,
+    tagDraft: null,
     toast: null,
     focusSearchAfterRender: false,
     searchSelectionStart: null,

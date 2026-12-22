@@ -71,10 +71,22 @@ html, body {
   .side-view-switch button { min-height: 44px; }
   .folder-tree-row { min-height: 44px; }
 }
+/* A low panel, for example at 400 % zoom: the whole panel scrolls, because the list alone would have no room. */
+@media (max-height: 420px) {
+  html, body { overflow: auto; }
+  .mini-app, .shell { height: auto; min-height: 100%; overflow: visible; }
+  .side-content, .side-content .section, .side-content .list { overflow: visible; flex: none; }
+  .side-content .list { max-height: none; }
+  .side-filter { flex-wrap: wrap; }
+}
 .side-filter-end { justify-content: flex-end; }
 .side-group-toggle { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; white-space: nowrap; }
 .side-group-toggle[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-text); }
 .side-meta { text-align: end; }
+.side-content .control-strip-inline { flex-wrap: wrap; }
+.side-content .search-wrap-inline-compact { flex: 1 1 100%; }
+.side-content .scope-seg-control { flex: 1 1 100%; }
+.side-content .scope-seg-btn { flex: 1; }
 
 .folder-tree-list { overflow: auto; }
 .folder-tree-row[draggable="true"],

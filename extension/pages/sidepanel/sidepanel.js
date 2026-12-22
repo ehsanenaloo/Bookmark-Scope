@@ -7,7 +7,7 @@
  * active tab; "All" shows the whole library and can be limited to one folder.
  */
 
-import { THEME_MODES } from '../../src/core/constants.js';
+import { MATCH_MODES, STORAGE_KEYS, THEME_MODES } from '../../src/core/constants.js';
 import {
   getNormalizedBookmarks,
   detectDuplicates,
@@ -16,14 +16,16 @@ import {
   sortBookmarks,
   groupDuplicates,
   getCleanupSummary,
-  invalidateBookmarkCache
+  invalidateBookmarkCache,
+  getBookmarkGeneration,
+  setBookmarkTreeReader
 } from '../../src/core/bookmark-utils.js';
 import { getMatchTarget, matchesMode } from '../../src/core/url-utils.js';
 import { applyTheme, applyPalette, loadStoredTheme, loadStoredPalette, saveThemeMode, saveColorPalette, watchSystemTheme } from '../../src/ui/theme-utils.js';
 import { createIconButton, iconSvg, createIconElement } from '../../src/ui/icon-system.js';
 import { formatNumber, initI18n, t, translateTree } from '../../src/locales/i18n.js';
 import { featureText } from '../../src/locales/feature-messages.js';
-import { createFaviconNode, debounce, trapFocus } from '../../src/ui/ui-utils.js';
+import { createFaviconNode, debounce, rememberFocus, trapFocus, clearForRedraw } from '../../src/ui/ui-utils.js';
 import { createPopupActions } from '../../src/popup/actions.js';
 import { createPopupHeaderOverlays } from '../../src/popup/header-overlays.js';
 import { createPopupMatchesToast } from '../../src/popup/matches-toast.js';
@@ -45,6 +47,7 @@ import { createLogger } from '../../src/services/diagnostics-service.js';
 import { loadSidePanelPreferences, saveSidePanelPreferences } from '../../src/services/preferences-service.js';
 import { initializeStorageLayer } from '../../src/services/storage-service.js';
 import { createFolderTools } from '../../src/dashboard/folder-tools.js';
+import { createBookmarkTreeReader } from '../../src/services/bookmark-tree-reader.js';
 import { indexTree, listFolders, planMoveToFolder } from '../../src/services/folder-service.js';
 import { openFolderPicker } from '../../src/ui/folder-picker.js';
 import { openFolderManager } from '../../src/ui/folder-manager.js';
@@ -81,6 +84,13 @@ function getParseOptions() {
   };
 }
 
+const treeReader = createBookmarkTreeReader();
+setBookmarkTreeReader(treeReader.read);
+function invalidateAfterOwnChange() {
+  treeReader.expectChange();
+  invalidateBookmarkCache();
+}
+
 const deps = {
   state,
   app,
@@ -91,7 +101,7 @@ const deps = {
   searchScopedBookmarks,
   sortBookmarks,
   groupDuplicates,
-  invalidateBookmarkCache,
+  invalidateBookmarkCache: invalidateAfterOwnChange,
   getMatchTarget,
   matchesMode,
   applyTheme,
@@ -127,11 +137,11 @@ function setToast(message, options = {}) {
   const opts = options || {};
   window.clearTimeout(setToastTimerRef.current);
   state.toast = { message, error: Boolean(opts.error), action: opts.action || null };
-  render();
+  renderWhenIdle();
   if (!opts.persist) {
     setToastTimerRef.current = window.setTimeout(() => {
       state.toast = null;
-      render();
+      renderWhenIdle();
     }, opts.duration ?? 2600);
   }
 }
@@ -151,7 +161,7 @@ const folderTools = createFolderTools({
   },
   refreshData: () => refresh(),
   pushCleanupHistory: async () => {},
-  invalidateBookmarkCache,
+  invalidateBookmarkCache: invalidateAfterOwnChange,
   showConfirmDialog: headerOverlays.showConfirmDialog,
   openFolderPicker,
   openFolderManager,
@@ -168,12 +178,42 @@ deps.onMoveBookmark = (bookmark) => folderTools.moveBookmarksToFolder([bookmark]
 const DRAG_TYPE = 'application/x-bookmark-scope-id';
 const OPEN_ON_HOVER_MS = 700;
 let dragIds = [];
+let pointerDown = false;
+let refreshAfterDrag = false;
+let renderAfterDrag = false;
+
+// Drawing the list again removes the pressed or dragged row and ends the drag, so it waits.
+function isDragging() {
+  return pointerDown || dragIds.length > 0;
+}
+
+function runWaiting() {
+  if (isDragging()) return;
+  if (refreshAfterDrag) refreshSoon();
+  else if (renderAfterDrag) render();
+  refreshAfterDrag = false;
+  renderAfterDrag = false;
+}
+
+function renderWhenIdle() {
+  if (isDragging()) renderAfterDrag = true;
+  else render();
+}
 
 function clearDrag() {
   dragIds = [];
+  pointerDown = false;
+  runWaiting();
   document.querySelectorAll('.drop-into').forEach((node) => node.classList.remove('drop-into'));
   document.querySelectorAll('.dragging').forEach((node) => node.classList.remove('dragging'));
 }
+
+// Pages get no pointer moves during a drag. One that arrives means the drag is over,
+// also when `dragend` was lost because the row was redrawn.
+document.addEventListener('pointermove', (event) => { if (dragIds.length || (pointerDown && !event.buttons)) clearDrag(); }, { passive: true });
+document.addEventListener('pointerdown', (event) => { pointerDown = Boolean(event.target.closest?.('[draggable="true"]')); }, { passive: true, capture: true });
+// `pointercancel` comes when the drag starts; `dragIds` counts from then on. A click runs before the waiting work.
+for (const name of ['pointerup', 'pointercancel']) document.addEventListener(name, () => { pointerDown = false; window.setTimeout(runWaiting, 0); }, { passive: true });
 
 function isOurDrag(event) {
   return dragIds.length > 0 && Array.from(event.dataTransfer?.types || []).includes(DRAG_TYPE);
@@ -223,20 +263,27 @@ function makeDropTarget(element, folderId, onHoverOpen = null) {
   });
 }
 
+// The lookup tables of the visible list. They stay the same while folders open and close or messages show.
+let treeTables = { items: null, nodes: null, byId: new Map(), totals: new Map() };
+function getTreeTables() {
+  if (treeTables.items !== state.visibleBookmarks || treeTables.nodes !== folderNodes) {
+    treeTables = { items: state.visibleBookmarks, nodes: folderNodes, byId: new Map(state.visibleBookmarks.map((bookmark) => [bookmark.id, bookmark])), totals: new Map() };
+  }
+  return treeTables;
+}
+
 // "Group by folder": the visible bookmarks as a folder tree in the browser's own
 // order. Only folders that hold a visible bookmark are listed, except for the
 // plain All view (no search, no folder filter), which also shows empty folders.
 // Open folders show their bookmarks in pages of FOLDER_PAGE rows.
 function renderFolderTree(list) {
-  const visible = new Set(state.visibleBookmarks.map((bookmark) => bookmark.id));
-  const byId = new Map(state.visibleBookmarks.map((bookmark) => [bookmark.id, bookmark]));
+  const { byId, totals } = getTreeTables();
   const showEmpty = state.view === 'all' && !state.query.trim() && !folderFilterId;
   const autoOpen = !showEmpty;
-  const totals = new Map();
   const total = (id) => {
     if (totals.has(id)) return totals.get(id);
     const node = folderNodes.get(id);
-    const value = (node?.children || []).reduce((sum, childId) => sum + (visible.has(childId) ? 1 : (folderNodes.get(childId)?.isFolder ? total(childId) : 0)), 0);
+    const value = (node?.children || []).reduce((sum, childId) => sum + (byId.has(childId) ? 1 : (folderNodes.get(childId)?.isFolder ? total(childId) : 0)), 0);
     totals.set(id, value);
     return value;
   };
@@ -296,7 +343,7 @@ function renderFolderTree(list) {
       const bookmark = byId.get(childId);
       if (!bookmark) continue;
       if (shownBookmarks >= limit) { hidden += 1; continue; }
-      const item = matchesToast.renderItem(bookmark);
+      const item = matchesToast.renderItem(bookmark, { inFolderTree: true });
       item.querySelector('a')?.setAttribute('draggable', 'false');
       makeDraggable(item, childId, bookmark.title);
       makeDropTarget(item, node.id);
@@ -328,15 +375,25 @@ deps.renderFolderTree = renderFolderTree;
 const matchesToast = createPopupMatchesToast(deps);
 deps.modeLabel = matchesToast.modeLabel;
 
+let folderGeneration = -1;
+let folderIdsFor = null;
 async function loadFolderState() {
-  const nodes = indexTree(await getBookmarkTree());
-  folderNodes = nodes;
-  folderOptions = listFolders(nodes);
+  if (folderGeneration !== getBookmarkGeneration()) {
+    const generation = getBookmarkGeneration();
+    folderNodes = indexTree(await treeReader.read());
+    folderOptions = listFolders(folderNodes);
+    folderGeneration = generation;
+    folderIdsFor = null;
+  }
+  const nodes = folderNodes;
   if (folderFilterId && !nodes.has(folderFilterId)) folderFilterId = '';
   if (!folderFilterId) {
+    folderIdsFor = null;
     state.folderIds = null;
     return;
   }
+  if (folderIdsFor === folderFilterId) return;
+  folderIdsFor = folderFilterId;
   const ids = new Set();
   const visit = (id) => {
     const node = nodes.get(id);
@@ -461,13 +518,33 @@ function renderToolRow(root) {
   root.append(strip);
 }
 
+// Names what the list shows. While it stays the same, a redraw keeps the scroll position and the loaded rows.
+let lastListKey = '';
+function listKey() {
+  const target = state.target;
+  const scope = state.view === 'all'
+    ? folderFilterId
+    : [state.mode, state.mode === MATCH_MODES.PAGE ? target?.normalizedPageKey : state.mode === MATCH_MODES.HOST ? target?.hostname : target?.domain];
+  return JSON.stringify([state.view, scope, state.groupByFolder, state.sort, state.query]);
+}
+
 function render(options = {}) {
   document.title = t('Bookmark Scope');
-  const restoreFocus = options.preserveSearchFocus === true;
-  const selectionStart = Number.isInteger(options.selectionStart) ? options.selectionStart : null;
-  const selectionEnd = Number.isInteger(options.selectionEnd) ? options.selectionEnd : selectionStart;
+  const active = document.hasFocus() ? document.activeElement : null;
+  const searchFocused = Boolean(active) && active === searchRef;
+  const restoreFocus = options.preserveSearchFocus === true || searchFocused;
+  const selectionStart = Number.isInteger(options.selectionStart) ? options.selectionStart : (searchFocused ? searchRef.selectionStart : null);
+  const selectionEnd = Number.isInteger(options.selectionEnd) ? options.selectionEnd : (searchFocused ? searchRef.selectionEnd : selectionStart);
+  if (!focusFolderId && active?.dataset?.folderId) focusFolderId = active.dataset.folderId;
 
-  app.textContent = '';
+  const key = listKey();
+  const oldList = key === lastListKey ? app.querySelector('.list') : null;
+  const scrollTop = oldList?.scrollTop || 0;
+  state.restoreRowCount = oldList && !state.groupByFolder ? oldList.querySelectorAll('.item').length : 0;
+  lastListKey = key;
+
+  const restoreControl = rememberFocus(app);
+  clearForRedraw(app, state.toast);
   const shell = create('div', 'shell');
   renderHeader(shell);
   const content = create('div', 'content side-content');
@@ -477,10 +554,13 @@ function render(options = {}) {
   }
   matchesToast.renderMatches(content);
   shell.append(content);
-  app.append(shell);
+  app.prepend(shell);
   headerOverlays.createConfirmDialog(app);
   matchesToast.renderToast(app);
   translateTree(app);
+  state.restoreRowCount = 0;
+  const list = app.querySelector('.list');
+  if (list && scrollTop) list.scrollTop = scrollTop;
 
   if (focusFolderId) {
     const wanted = focusFolderId;
@@ -497,6 +577,7 @@ function render(options = {}) {
       searchRef.setSelectionRange(start, end);
     }
   }
+  restoreControl();
 }
 deps.renderContentOnly = render;
 
@@ -516,6 +597,9 @@ async function init() {
     state.view = panelPrefs.view;
     folderFilterId = panelPrefs.folderId;
     state.groupByFolder = panelPrefs.groupByFolder;
+    const loading = create('div', 'empty', t('Loading library…'));
+    loading.setAttribute('role', 'status');
+    app.append(loading);
     await refresh();
   } catch (error) {
     await logger.error('init_failed', { message: error?.message || String(error) });
@@ -524,17 +608,23 @@ async function init() {
 }
 
 const refreshSoon = debounce(() => {
+  if (isDragging()) { refreshAfterDrag = true; return; }
   refresh().catch((error) => console.warn('Side panel refresh failed.', error));
 }, 200);
 
 addStorageChangedListener((changes, areaName) => {
   actions.handleLocaleChange(changes, areaName).catch(console.error);
+  if (areaName !== 'local' || !(changes[STORAGE_KEYS.IGNORE_QUERY] || changes[STORAGE_KEYS.IGNORE_HASH])) return;
+  if (changes[STORAGE_KEYS.IGNORE_QUERY]) state.ignoreQueryString = Boolean(changes[STORAGE_KEYS.IGNORE_QUERY].newValue);
+  if (changes[STORAGE_KEYS.IGNORE_HASH]) state.ignoreHashFragment = changes[STORAGE_KEYS.IGNORE_HASH].newValue !== false;
+  refreshSoon();
 });
 addBookmarkEventListeners({
   created: refreshSoon,
   removed: refreshSoon,
   changed: refreshSoon,
   moved: refreshSoon,
+  reordered: refreshSoon,
   importEnded: refreshSoon
 });
 addTabActivatedListener(refreshSoon);

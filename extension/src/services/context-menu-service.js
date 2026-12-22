@@ -55,7 +55,9 @@ export const CONTEXT_MENU_PARAMS = Object.freeze({
 
 export const CONTEXT_MENU_ACTIONS = Object.freeze({
   SHOW_DOMAIN: 'show-domain',
-  FIND_DUPLICATES: 'find-duplicates'
+  FIND_DUPLICATES: 'find-duplicates',
+  // Not a menu entry: a click on the "new broken links" notification.
+  SHOW_PROBLEMS: 'show-problems'
 });
 
 /**
@@ -108,7 +110,15 @@ export function parseDashboardContextParams(locationSearch) {
  * and onStartup so menu state survives across browser restarts and
  * extension reloads.
  */
-export async function registerContextMenus() {
+export function registerContextMenus() {
+  // One registration at a time: two that overlap would create the same IDs twice.
+  registration = registration.then(createMenus);
+  return registration;
+}
+
+let registration = Promise.resolve();
+
+async function createMenus() {
   try {
     await removeAllContextMenus();
 

@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 Ehsan Enaloo. Released under the MIT License. */
 import { getLocalStorage, setLocalStorage, withStorageLock } from './storage-service.js';
-import { STORAGE_KEYS, HEALTH_CACHE_MAX_ENTRIES, HEALTH_CACHE_EVICTION_BATCH, HEALTH_CACHE_TTL_MS } from '../core/constants.js';
+import { STORAGE_KEYS, HEALTH_CACHE_MAX_ENTRIES, HEALTH_CACHE_MAX_SIZE, HEALTH_CACHE_EVICTION_BATCH, HEALTH_CACHE_TTL_MS, HEALTH_STATUSES } from '../core/constants.js';
 
 let _writeChain = Promise.resolve();
 function enqueue(operation) {
@@ -51,17 +51,18 @@ async function runFlush(flush) {
   for (const [expected, items] of groups) {
     try {
       const written = await withStorageLock(async () => {
-        const stored = await getLocalStorage([STORAGE_KEYS.HEALTH_CACHE, STORAGE_KEYS.HEALTH_CACHE_GENERATION]);
+        const stored = await getLocalStorage([STORAGE_KEYS.HEALTH_RESULTS, STORAGE_KEYS.HEALTH_CACHE, STORAGE_KEYS.HEALTH_CACHE_GENERATION]);
         if (expected !== Number(stored[STORAGE_KEYS.HEALTH_CACHE_GENERATION] || 0)) return false;
-        const current = { ...(stored[STORAGE_KEYS.HEALTH_CACHE] || {}) };
+        const current = _readRecords(stored);
         for (const item of items) {
           for (const { key, record } of item.entries) {
             // The newer observation wins when two scans race for the same address.
             if (Number(current[key]?.checkedAt || 0) > Number(record.checkedAt || 0)) continue;
-            current[key] = record;
+            const keepUntil = Math.max(Number(current[key]?.keepUntil || 0), Number(record.keepUntil || 0));
+            current[key] = { ..._compactRecord(record), ...(keepUntil ? { keepUntil } : {}) };
           }
         }
-        await setLocalStorage({ [STORAGE_KEYS.HEALTH_CACHE]: _evictIfOverLimit(current), [STORAGE_KEYS.HEALTH_CACHE_KEY_VERSION]: 2 });
+        await setLocalStorage({ ..._storedValues(limitHealthRecords(current)), [STORAGE_KEYS.HEALTH_CACHE_KEY_VERSION]: 2 });
         return true;
       });
       for (const item of items) item.resolve(written);
@@ -73,29 +74,64 @@ async function runFlush(flush) {
   if (firstError) throw firstError;
 }
 
-function _evictIfOverLimit(records) {
-  const entries = Object.entries(records);
-  if (entries.length <= HEALTH_CACHE_MAX_ENTRIES) return records;
+// Reads the stored text and, until the first write, the object of older versions.
+function _readRecords(stored) {
+  let records = null;
+  try { records = JSON.parse(stored[STORAGE_KEYS.HEALTH_RESULTS] || 'null'); } catch { /* unreadable results are checked again */ }
+  return { ...(stored[STORAGE_KEYS.HEALTH_CACHE] || {}), ...(records || {}) };
+}
 
-  // Sort by checkedAt ascending (oldest first) — entries without a timestamp
-  // are treated as oldest so legacy / corrupted records get evicted first.
-  entries.sort((a, b) => Number(a[1]?.checkedAt || 0) - Number(b[1]?.checkedAt || 0));
+function _storedValues(records) {
+  return { [STORAGE_KEYS.HEALTH_RESULTS]: JSON.stringify(records), [STORAGE_KEYS.HEALTH_CACHE]: {} };
+}
 
-  const target = HEALTH_CACHE_MAX_ENTRIES - HEALTH_CACHE_EVICTION_BATCH;
-  const dropCount = Math.max(0, entries.length - Math.max(0, target));
-  const kept = entries.slice(dropCount);
+// Empty fields are not stored. A healthy result needs neither its final address
+// (it is the saved one) nor the request method.
+function _compactRecord(record) {
   const result = {};
-  for (const [key, record] of kept) result[key] = record;
+  for (const [field, value] of Object.entries(record)) {
+    if (value === null || value === undefined || value === '' || value === false) continue;
+    if (record.status === HEALTH_STATUSES.HEALTHY && (field === 'finalUrl' || field === 'method')) continue;
+    result[field] = value;
+  }
   return result;
 }
 
+/**
+ * Keeps the records within the entry and size limits. Expired results go first,
+ * then healthy ones, then links with a problem; the oldest go first in each group.
+ */
+export function limitHealthRecords(records, currentTime = Date.now()) {
+  const entries = Object.entries(records).map(([key, record]) => ({ key, record, size: key.length + JSON.stringify(record).length + 4 }));
+  let count = entries.length;
+  let size = entries.reduce((sum, entry) => sum + entry.size, 0);
+  if (count <= HEALTH_CACHE_MAX_ENTRIES && size <= HEALTH_CACHE_MAX_SIZE) return records;
+
+  // Some room is made at once, so the next writes do not have to sort again.
+  const maxCount = HEALTH_CACHE_MAX_ENTRIES - HEALTH_CACHE_EVICTION_BATCH;
+  const maxSize = HEALTH_CACHE_MAX_SIZE * (maxCount / HEALTH_CACHE_MAX_ENTRIES);
+  const value = ({ record }) => _isExpired(record, HEALTH_CACHE_TTL_MS, currentTime) ? 0 : !record?.status || record.status === HEALTH_STATUSES.HEALTHY ? 1 : 2;
+  const order = entries.map((entry) => ({ ...entry, value: value(entry) }))
+    .sort((a, b) => a.value - b.value || Number(a.record?.checkedAt || 0) - Number(b.record?.checkedAt || 0));
+  const dropped = new Set();
+  for (const entry of order) {
+    if (count <= maxCount && size <= maxSize) break;
+    dropped.add(entry.key);
+    count -= 1;
+    size -= entry.size;
+  }
+  return Object.fromEntries(entries.filter((entry) => !dropped.has(entry.key)).map((entry) => [entry.key, entry.record]));
+}
+
+// `keepUntil` is set by the scheduled scan, whose next check of an address can be weeks away.
+function _isExpired(record, ttlMs, currentTime) {
+  return Number(record?.checkedAt || 0) < currentTime - ttlMs && Number(record?.keepUntil || 0) < currentTime;
+}
+
 function _stripExpired(records, ttlMs = HEALTH_CACHE_TTL_MS, currentTime = Date.now()) {
-  const cutoff = currentTime - ttlMs;
   const result = {};
   for (const [key, record] of Object.entries(records || {})) {
-    if (Number(record?.checkedAt || 0) >= cutoff) {
-      result[key] = record;
-    }
+    if (!_isExpired(record, ttlMs, currentTime)) result[key] = record;
   }
   return result;
 }
@@ -107,9 +143,9 @@ export async function getHealthCacheGeneration() {
 }
 
 export async function loadHealthCache(ttlMs = HEALTH_CACHE_TTL_MS) {
-  const stored = await getLocalStorage([STORAGE_KEYS.HEALTH_CACHE, STORAGE_KEYS.HEALTH_CACHE_KEY_VERSION]);
+  const stored = await getLocalStorage([STORAGE_KEYS.HEALTH_RESULTS, STORAGE_KEYS.HEALTH_CACHE, STORAGE_KEYS.HEALTH_CACHE_KEY_VERSION]);
   if (stored[STORAGE_KEYS.HEALTH_CACHE_KEY_VERSION] !== 2) return {};
-  return _stripExpired(stored[STORAGE_KEYS.HEALTH_CACHE] || {}, ttlMs);
+  return _stripExpired(_readRecords(stored), ttlMs);
 }
 
 function validEntry(key, record) {
@@ -137,10 +173,9 @@ export function deleteHealthRecord(key) {
   if (!key || typeof key !== 'string') return Promise.resolve();
   closeOpenFlush();
   return enqueue(() => withStorageLock(async () => {
-    const stored = await getLocalStorage([STORAGE_KEYS.HEALTH_CACHE]);
-    const current = { ...(stored[STORAGE_KEYS.HEALTH_CACHE] || {}) };
+    const current = _readRecords(await getLocalStorage([STORAGE_KEYS.HEALTH_RESULTS, STORAGE_KEYS.HEALTH_CACHE]));
     delete current[key];
-    await setLocalStorage({ [STORAGE_KEYS.HEALTH_CACHE]: current });
+    await setLocalStorage(_storedValues(current));
   }));
 }
 
@@ -148,10 +183,10 @@ export function clearHealthCache() {
   closeOpenFlush();
   return enqueue(() => withStorageLock(async () => {
     const generation = await getHealthCacheGeneration();
-    await setLocalStorage({ [STORAGE_KEYS.HEALTH_CACHE]: {}, [STORAGE_KEYS.HEALTH_CACHE_GENERATION]: generation + 1, [STORAGE_KEYS.HEALTH_CACHE_KEY_VERSION]: 2 });
+    await setLocalStorage({ ..._storedValues({}), [STORAGE_KEYS.HEALTH_CACHE_GENERATION]: generation + 1, [STORAGE_KEYS.HEALTH_CACHE_KEY_VERSION]: 2 });
   }));
 }
 
 export async function awaitPendingHealthWrites() { await _writeChain; }
 export function _resetHealthCacheServiceForTesting() { _writeChain = Promise.resolve(); _pending = []; _openFlush = null; }
-export const _internals = Object.freeze({ _evictIfOverLimit, _stripExpired });
+export const _internals = Object.freeze({ _compactRecord, _stripExpired });

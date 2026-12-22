@@ -186,10 +186,8 @@ export function createGroupTools(deps) {
 
   function getGroupHealthSummary(group) {
     const summary = summarizeHealth(group.items, state.healthByKey);
-    return {
-      ...summary,
-      unhealthy: (summary.broken || 0) + (summary.serverError || 0) + (summary.unreachable || 0)
-    };
+    const unhealthy = summary.broken + summary.serverError + summary.unreachable;
+    return { ...summary, unhealthy, notChecked: summary.checked - summary.healthy - summary.redirected - unhealthy };
   }
 
   return {

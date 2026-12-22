@@ -48,6 +48,7 @@ export function createReviewTools(deps) {
       'mark-reviewed': t('Mark reviewed now'),
       'repair-redirects': t('Repair redirected'),
       'undo-delete': t('Undo'),
+      'undo-repair': t('Undo'),
       'delete': t('Delete'),
       'bookmark-current-page': t('Bookmark current page'),
       'import': t('Imports')
@@ -189,7 +190,7 @@ export function createReviewTools(deps) {
   function exportReviewReport() {
     const stamp = isoNow().replace(/[:.]/g, '-');
     downloadTextFile(`bookmark-manager-review-report-${stamp}.json`, JSON.stringify(buildReviewReport(), null, 2), 'application/json');
-    setToast(t('Exported review report JSON. Tiny audit trail, less amnesia.'));
+    setToast(t('Exported review report JSON.'));
   }
 
   function buildSmartRecommendations() {
@@ -204,7 +205,7 @@ export function createReviewTools(deps) {
         id: 'due-review',
         tone: 'warning',
         title: t('Scheduled review is due'),
-        body: t('Your {{days}}-day review cadence is overdue. Open the mess now before it ferments.', { days: formatNumber(reminder.intervalDays) }),
+        body: t('Your scheduled review is due.'),
         actions: [
           { label: t('Mark reviewed now'), run: handleMarkReviewedNow },
           { label: t('Save review session'), run: handleSaveReviewSession }
@@ -217,7 +218,7 @@ export function createReviewTools(deps) {
         id: 'scan-health',
         tone: 'muted',
         title: t('Run a health scan on this scope'),
-        body: t('Your health score is partly blind because no visible links have been inspected yet.'),
+        body: t('Metadata-only score until you run a health scan.'),
         actions: [
           { label: t('Inspect visible links'), run: () => inspectBookmarksHealth(state.visibleBookmarks) }
         ]
@@ -229,8 +230,8 @@ export function createReviewTools(deps) {
       recommendations.push({
         id: 'unhealthy-links',
         tone: 'danger',
-        title: t('Cull or repair unhealthy links'),
-        body: t('{{count}} visible bookmarks failed health checks. Dead links rot the shelf.', { count: formatNumber(health.broken + health.serverError + health.unreachable) }),
+        title: t('Review unhealthy'),
+        body: t('{{count}} bookmarks failed health checks. Review them first.', { count: formatNumber(health.broken + health.serverError + health.unreachable) }),
         actions: [
           { label: areBookmarksSelected(unhealthyBookmarks) ? t('Uncheck unhealthy') : t('Select unhealthy'), run: () => toggleBookmarksSelection(unhealthyBookmarks) },
           { label: t('Review unhealthy'), run: () => { clearCleanupFilters(); state.query = ''; render(); } }
@@ -243,7 +244,7 @@ export function createReviewTools(deps) {
         id: 'redirect-cleanup',
         tone: 'warning',
         title: t('Repair redirected bookmarks'),
-        body: t('{{count}} visible bookmarks could be updated to their final URL and lose the redirect detour.', { count: formatNumber(health.redirected) }),
+        body: t('{{count}} bookmarks redirect to a new URL. Repair them to the final destination.', { count: formatNumber(health.redirected) }),
         actions: [
           { label: t('Repair redirected'), run: () => handleRepairRedirects(getRedirectedBookmarks(state.visibleBookmarks, state.healthByKey)) }
         ]
@@ -255,7 +256,7 @@ export function createReviewTools(deps) {
         id: 'merge-dupes',
         tone: 'muted',
         title: t('Merge duplicate groups'),
-        body: t('{{count}} duplicate groups are wasting slots in this scope.', { count: formatNumber(scopeSummary.duplicateGroupCount) }),
+        body: t('{{count}} duplicate groups', { count: formatNumber(scopeSummary.duplicateGroupCount) }),
         actions: [
           { label: t('Review duplicates'), run: () => runCleanupPreset(CLEANUP_FILTERS.DUPLICATES, 'is:duplicate') },
           { label: t('Merge visible duplicates'), run: handleMergeDuplicates }
@@ -268,7 +269,7 @@ export function createReviewTools(deps) {
         id: 'stale-review',
         tone: 'muted',
         title: t('Review stale bookmarks'),
-        body: t('{{count}} bookmarks in this scope are old enough to vote twice.', { count: formatNumber(scopeSummary.oldCount) }),
+        body: t('{{count}} old bookmarks', { count: formatNumber(scopeSummary.oldCount) }),
         actions: [
           { label: t('Review old'), run: () => runCleanupPreset(CLEANUP_FILTERS.OLD, 'age:old') }
         ]
@@ -279,8 +280,8 @@ export function createReviewTools(deps) {
       recommendations.push({
         id: 'metadata',
         tone: 'muted',
-        title: t('Fix muddy metadata'),
-        body: t('{{untitled}} untitled and {{collisions}} title-collision bookmarks are making search dumber.', { untitled: formatNumber(scopeSummary.untitledCount), collisions: formatNumber(scopeSummary.titleCollisionCount) }),
+        title: t('Metadata needs cleanup'),
+        body: t('{{untitled}} untitled · {{collisions}} title collisions', { untitled: formatNumber(scopeSummary.untitledCount), collisions: formatNumber(scopeSummary.titleCollisionCount) }),
         actions: [
           { label: t('Review untitled'), run: () => runCleanupPreset(CLEANUP_FILTERS.UNTITLED, 'is:untitled') },
           { label: t('Review collisions'), run: () => runCleanupPreset(CLEANUP_FILTERS.TITLE_COLLISIONS, 'is:title-collision') }
@@ -293,7 +294,7 @@ export function createReviewTools(deps) {
         id: 'steady-state',
         tone: 'success',
         title: score.score >= 90 ? t('Library health looks strong') : t('No urgent cleanup recommendation'),
-        body: score.score >= 90 ? t('Health score {{score}}/{{total}} ({{grade}}). Nothing obvious is rotting in this scope right now.', { score: formatNumber(score.score), total: formatNumber(100), grade: score.grade }) : t('Nothing acute is screaming for action. Keep the cadence and the swamp stays shallow.'),
+        body: score.score >= 90 ? t('Health score {{score}}/{{total}} ({{grade}}).', { score: formatNumber(score.score), total: formatNumber(100), grade: score.grade }) : t('Nothing obvious needs attention in this view.'),
         actions: reminder.enabled ? [{ label: t('Mark reviewed now'), run: handleMarkReviewedNow }] : []
       });
     }

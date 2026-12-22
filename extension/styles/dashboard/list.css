@@ -52,7 +52,7 @@ html[dir="rtl"] .item.active-item { box-shadow: inset -2px 0 0 var(--accent-text
   align-items: start;
   gap: var(--space-3);
 }
-.item-leading { padding-top: 2px; }
+.item-leading { margin: -2px -4px -4px; padding: 4px; cursor: pointer; }
 .item-checkbox { display: block; }
 
 .item-body {
@@ -111,14 +111,19 @@ html[dir="rtl"] .item.active-item { box-shadow: inset -2px 0 0 var(--accent-text
   min-width: 0;
   padding-inline-start: 26px;
 }
-.item-meta-row { flex: 0 1 auto; display: flex; min-width: 0; max-width: 42%; }
+.item-meta-row {
+  flex: 0 1 auto;
+  display: flex;
+  min-width: 0;
+  max-width: 42%;
+  padding-inline-end: var(--space-2);
+  border-inline-end: 1px solid var(--border-strong);
+}
 .item-meta-row:not(:has(.item-path-inline)) { display: none; }
 /* The host is already visible inside the URL; keep the node, hide the repeat. */
 .item-host-pill { display: none; }
 .item-path-inline {
   min-width: 0;
-  padding-inline-end: var(--space-2);
-  border-inline-end: 1px solid var(--border-strong);
   color: var(--muted);
   font-size: var(--text-xs);
   line-height: var(--leading-snug);
@@ -189,7 +194,8 @@ html[dir="rtl"] .item.active-item { box-shadow: inset -2px 0 0 var(--accent-text
 
 /* ── Groups ───────────────────────────────────────────────────────────── */
 .grouped-list { display: block; }
-.bookmark-group + .bookmark-group { border-top: 1px solid var(--border); }
+/* A group is only its header row; its bookmarks follow as rows of the same list. */
+.bookmark-group.has-divider { border-top: 1px solid var(--border); }
 .bookmark-group-header {
   display: flex;
   align-items: center;
@@ -247,7 +253,6 @@ html[dir="rtl"] .bookmark-group.is-collapsed .bookmark-group-toggle-icon { trans
 .bookmark-group-summary { font-size: var(--text-xs); color: var(--muted); }
 .bookmark-group-badges { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .bookmark-group-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1) var(--space-2); }
-.bookmark-group-list { display: block; }
 
 /* ── Tag filter strip ─────────────────────────────────────────────────── */
 .tag-filter-strip {
@@ -273,7 +278,7 @@ html[dir="rtl"] .bookmark-group.is-collapsed .bookmark-group-toggle-icon { trans
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 22px;
+  height: 24px;
   padding: 0 var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-full);
@@ -287,7 +292,7 @@ html[dir="rtl"] .bookmark-group.is-collapsed .bookmark-group-toggle-icon { trans
 .tag-filter-chip-label::before { content: "#"; opacity: 0.5; margin-inline-end: 1px; }
 .tag-filter-chip:hover { background: var(--surface-2); border-color: var(--border-strong); }
 .tag-filter-chip.is-active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.tag-filter-chip-count { font-size: var(--text-2xs); font-variant-numeric: tabular-nums; opacity: 0.7; }
+.tag-filter-chip-count { font-size: var(--text-2xs); font-variant-numeric: tabular-nums; opacity: 0.85; }
 .tag-filter-clear {
   appearance: none;
   height: 22px;
@@ -311,7 +316,7 @@ html[dir="rtl"] .bookmark-group.is-collapsed .bookmark-group-toggle-icon { trans
   .item-actions { opacity: 1 !important; margin-top: -4px; }
   .item-actions .icon-button { width: 30px; height: 30px; }
   .item-sub { flex-wrap: wrap; row-gap: 0; }
-  .item-meta-row { max-width: 100%; }
+  .item-meta-row { max-width: 100%; border: 0; }
   .item-url { flex-basis: 100%; }
   .bookmark-group-header { flex-wrap: wrap; padding-inline: var(--space-3); }
   .bookmark-group-actions { justify-content: flex-start; }

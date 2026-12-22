@@ -135,7 +135,7 @@ Firefox удаляет временные дополнения при закры
 <details>
 <summary><b>Работает ли оно с другими менеджерами закладок?</b></summary>
 
-Можно импортировать из Chrome, Edge, Firefox, Safari и Brave (файл `bookmarks.html`), Pocket, Pinboard, Raindrop.io, а также из файлов CSV и JSON. Импорт плоский: папки показываются как путь, но не создаются.
+Можно импортировать из Chrome, Edge, Firefox, Safari и Brave (файл `bookmarks.html`), Pocket, Pinboard, Raindrop.io, а также из файлов CSV и JSON. При импорте можно воссоздать папки из файла или поместить всё в одну папку.
 </details>
 
 <details>

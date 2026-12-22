@@ -114,13 +114,27 @@ export function sanitizeStorageSnapshot(snapshot = {}) {
 // real migration occurs, but they never trigger one on their own.
 const VOLATILE_SCHEMA_KEYS = new Set([STORAGE_KEYS.STORAGE_SCHEMA_UPDATED_AT]);
 
+// Large values. Their readers check them, so a routine start does not load them.
+const LARGE_SCHEMA_KEYS = new Set([
+  STORAGE_KEYS.HEALTH_CACHE,
+  STORAGE_KEYS.HEALTH_SCAN_TARGETS,
+  STORAGE_KEYS.SNAPSHOT_RESTORE_JOURNAL,
+  STORAGE_KEYS.TAGS_BY_BOOKMARK,
+  STORAGE_KEYS.DIAGNOSTIC_EVENTS
+]);
+const ROUTINE_SCHEMA_KEYS = Object.keys(sanitizeStorageSnapshot()).filter((key) => !LARGE_SCHEMA_KEYS.has(key));
+
 export async function ensureStorageSchema() {
   return withStorageLock(async () => {
-  const stored = await getLocalStorage(null);
+  let stored = await getLocalStorage(ROUTINE_SCHEMA_KEYS);
+  const routine = stored?.[STORAGE_KEYS.STORAGE_SCHEMA_VERSION] === STORAGE_SCHEMA_VERSION && stored[STORAGE_KEYS.HEALTH_CACHE_KEY_VERSION] === 2;
+  if (!routine) stored = await getLocalStorage(null);
   const currentVersion = Number(stored?.[STORAGE_KEYS.STORAGE_SCHEMA_VERSION] || 0);
   const sanitized = sanitizeStorageSnapshot(stored || {});
+  if (routine) for (const key of LARGE_SCHEMA_KEYS) delete sanitized[key];
   if (stored?.[STORAGE_KEYS.HEALTH_CACHE_KEY_VERSION] !== 2) {
     sanitized[STORAGE_KEYS.HEALTH_CACHE] = {};
+    sanitized[STORAGE_KEYS.HEALTH_RESULTS] = '';
     sanitized[STORAGE_KEYS.HEALTH_CACHE_GENERATION] += 1;
   }
 

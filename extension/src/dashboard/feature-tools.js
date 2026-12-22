@@ -1,12 +1,16 @@
 /* Copyright (c) 2026 Ehsan Enaloo. Released under the MIT License. */
 import { featureText as l } from '../locales/feature-messages.js';
-import { createSnapshot, validateSnapshot, restoreSnapshot, loadRestoreJournal } from '../services/snapshot-service.js';
+import { formatDateTime, formatNumber, joinParts } from '../locales/i18n.js';
+import { iconSvg } from '../ui/icon-system.js';
+import { createSnapshot, serializeSnapshot, validateSnapshot, restoreSnapshot, loadRestoreJournal, deleteRestoreRecords } from '../services/snapshot-service.js';
 import { applySmartView, loadSmartViews, saveSmartView, deleteSmartView } from '../services/smart-view-service.js';
 import { applyTagPreview, buildTagPreview, buildDuplicatePreview, prepareDuplicateMerge, writableFolders, flattenLiveTree } from '../services/maintenance-preview-service.js';
 import { loadTagsMap } from '../services/tag-service.js';
-import { buildImportPreview, importBookmarks } from '../services/import-service.js';
+import { BACKUP_LIMIT, createBackup, deleteBackup, listBackups, loadBackup, loadBackupSettings, saveBackupInterval } from '../services/backup-service.js';
+import { buildImportPreview, importBookmarks, importFolders } from '../services/import-service.js';
 import { createDiagnosticExport } from '../services/diagnostic-export-service.js';
 import { createScanJob, loadScanJob, controlScanJob, runScanJob, scanCoverage, buildScanTargets, recoverInterruptedScan } from '../services/scan-job-service.js';
+import { HEALTH_CACHE_MAX_ENTRIES } from '../core/constants.js';
 import { getBookmarkTree } from '../platform/browser-api.js';
 import { runtimeMessages } from '../runtime/messages.js';
 
@@ -17,8 +21,9 @@ export function createFeatureTools({state,create,trapFocus,t,setToast,downloadTe
   let lastTagUndo=[];
   const options=()=>({ignoreQueryString:state.ignoreQueryString,ignoreHashFragment:state.ignoreHashFragment});
   const targetRows=()=>getSelectedBookmarks().length?getSelectedBookmarks():state.visibleBookmarks;
-  const scopeText=rows=>l(getSelectedBookmarks().length?'Selected bookmarks':'Visible bookmarks (current filters)')+': '+rows.length;
-  function resultText(label,values){return l(label)+': '+values.join(' / ');}
+  const scopeText=rows=>l(getSelectedBookmarks().length?'Selected bookmarks':'Visible bookmarks (current filters)')+': '+formatNumber(rows.length);
+  function resultText(label,values){return l(label)+': '+values.map(formatNumber).join(' / ');}
+  const dateText=value=>formatDateTime(value,{dateStyle:'medium',timeStyle:'short'});
   async function refresh(){state.tagsByBookmark=await loadTagsMap();await refreshData();render();}
   function closeDialog(){
     if(!dialog)return;
@@ -32,7 +37,7 @@ export function createFeatureTools({state,create,trapFocus,t,setToast,downloadTe
     const overlay=create('div','modal-overlay feature-overlay');
     const modal=create('section','modal-card feature-dialog');modal.setAttribute('role','dialog');modal.setAttribute('aria-modal','true');modal.setAttribute('aria-label',l(title));modal.tabIndex=-1;
     const head=create('div','feature-dialog-head');head.append(create('h2','',l(title)));
-    const close=create('button','ghost-button',t('Close'));close.type='button';close.addEventListener('click',closeDialog);head.append(close);
+    const close=create('button','icon-button');close.type='button';close.title=t('Close');close.setAttribute('aria-label',t('Close'));close.innerHTML=iconSvg('close');close.addEventListener('click',closeDialog);head.append(close);
     const body=create('div','feature-dialog-body');const status=create('div','helper-text feature-status');status.setAttribute('role','status');
     modal.append(head,body,status);overlay.append(modal);document.body.append(overlay);
     const report=error=>{status.textContent=error?.message||String(error);status.classList.add('error');};
@@ -59,7 +64,9 @@ export function createFeatureTools({state,create,trapFocus,t,setToast,downloadTe
     overlay.addEventListener('keydown',event=>{event.stopPropagation();if(event.key==='Escape'){event.preventDefault();closeDialog();}});
     return dialog;
   }
-  function technicalDetails(parent,value){const details=create('details','feature-details');details.append(create('summary','',l('Technical details')));const content=create('pre','feature-preview');content.textContent=JSON.stringify(value,null,2);details.append(content);parent.append(details);}
+  function technicalDetails(parent,value){const details=create('details','feature-details');details.append(create('summary','',l('Technical details')));const content=create('pre','feature-preview');details.append(content);parent.append(details);
+    // The text of a large file is long, so it is made when the section is opened.
+    details.addEventListener('toggle',()=>{if(details.open && !content.textContent)content.textContent=JSON.stringify(value,null,2);});}
   function previewRows(parent,rows,describe){
     const list=create('ul','feature-preview-list');
     for(const row of rows.slice(0,200)){const item=create('li','feature-preview-row');item.append(create('strong','',row.title||row.url||t('(Untitled bookmark)')));if(row.url)item.append(create('div','',row.url));if(row.path)item.append(create('div','helper-text',row.path));describe?.(item,row);list.append(item);}
@@ -77,7 +84,9 @@ export function createFeatureTools({state,create,trapFocus,t,setToast,downloadTe
   }
   async function destinations(select){const folders=await writableFolders();for(const folder of folders){const option=create('option','',folder.title);option.value=folder.id;select.append(option);}if(!folders.length)throw new Error('No writable destination folders.');}
   function pickFile(handler){const input=create('input');input.type='file';input.accept='.json';input.addEventListener('change',async()=>{try{const file=input.files?.[0];if(!file)return;if(file.size>10*1024*1024)throw new Error('File exceeds 10 MiB.');await handler(JSON.parse(await file.text()));}catch(error){setToast(error.message,{error:true});}finally{input.remove();}});input.hidden=true;document.body.append(input);input.click();}
-  async function exportSnapshot(){const snapshot=await createSnapshot();downloadTextFile('bookmark-scope-snapshot.json',JSON.stringify(snapshot,null,2),'application/json');}
+  async function exportSnapshot(){saveSnapshotFile(await createSnapshot());}
+  function saveSnapshotFile(snapshot){const {text,problem}=serializeSnapshot(snapshot);downloadTextFile('bookmark-scope-snapshot.json',text,'application/json');
+    if(problem)setToast(l('The snapshot was saved, but Bookmark Scope cannot restore it. Export your bookmarks in the browser as well.')+' '+problem,{error:true,persist:true});}
   function pickSnapshot(){pickFile(showSnapshotRestore);}
   async function showSnapshotRestore(snapshot){
     const preview=validateSnapshot(snapshot);
@@ -99,24 +108,32 @@ export function createFeatureTools({state,create,trapFocus,t,setToast,downloadTe
         if(result.failed || result.storageError)body.append(create('p','helper-text',l('Inspect the recovery journal and current bookmarks before retrying. Retrying may create additional copies.')));
       },body,{primary:true,enabled:()=>Boolean(destination.value)});
       destination.addEventListener('change',()=>apply.updateAvailability());destinations(destination).then(()=>apply.updateAvailability()).catch(report);
-      button('Recovery journal',async()=>downloadTextFile('bookmark-scope-restore-journal.json',JSON.stringify(await loadRestoreJournal(),null,2),'application/json'));
+      // Records can be deleted only after they were saved to a file.
+      let saved=[];
+      button('Recovery journal',async()=>{const journal=await loadRestoreJournal();downloadTextFile('bookmark-scope-restore-journal.json',JSON.stringify(journal,null,2),'application/json');saved=journal.map(operation=>operation.id);removeRecords.updateAvailability();});
+      const removeRecords=button('Delete saved records',async()=>{await deleteRestoreRecords(saved);saved=[];status.textContent=l('Recovery records deleted from the browser.');},body,{enabled:()=>saved.length>0});
     });
   }
-  async function showDuplicatePreview(){
-    const tags=await loadTagsMap();const groups=buildDuplicatePreview(state.visibleBookmarks,tags,options(),state.mergeStrategy);
-    if(!groups.length){setToast(t('No duplicate groups in this view. The merge cannon has no target.'),{error:true});return;}
-    openDialog('Duplicate preview',({body,button})=>{
-      body.append(create('p','',l('Visible bookmarks (current filters)')+': '+state.visibleBookmarks.length));
-      const removalCount=groups.reduce((count,group)=>count+group.rows.length-1,0);
-      body.append(create('p','',l('Duplicate groups')+': '+groups.length+' · '+l('Bookmarks to remove')+': '+removalCount));
-      body.append(create('p','',l('Choose the survivor. Deleted entries can be undone; merged survivor tags remain.')));
+  const showNearDuplicates=()=>showDuplicatePreview({near:true});
+  async function showDuplicatePreview({near=false}={}){
+    const identity={...options(),...(near?{near:true}:{})};
+    const tags=await loadTagsMap();const groups=buildDuplicatePreview(state.visibleBookmarks,tags,identity,state.mergeStrategy);
+    if(!groups.length){setToast(near?l('No near duplicates in this view.'):t('No duplicate groups in this view.'),{error:true});return;}
+    const skipped=new Set();
+    openDialog(near?'Near duplicates':'Duplicate preview',({body,button})=>{
+      if(near)body.append(create('p','',l('These addresses differ only in http or https, www, tracking parameters or their order. They most likely open the same page. Check each group.')));
+      body.append(create('p','',l('Visible bookmarks (current filters)')+': '+formatNumber(state.visibleBookmarks.length)));
+      const counts=body.appendChild(create('p'));
+      const updateCounts=()=>{const merged=groups.filter(group=>!skipped.has(group));counts.textContent=joinParts([l('Duplicate groups')+': '+formatNumber(merged.length),l('Bookmarks to remove')+': '+formatNumber(merged.reduce((count,group)=>count+group.rows.length-1,0))]);};updateCounts();
+      body.append(create('p','',t('Choose the bookmark to keep. Undo restores the deleted ones; merged tags stay.')));
       for(const [index,group] of groups.entries()){
         const section=create('fieldset','feature-group');section.append(create('legend','',group.key));
         for(const row of group.rows){const label=create('label','feature-survivor');const radio=create('input');radio.type='radio';radio.name='survivor-'+index;radio.value=row.id;radio.checked=row.id===group.survivorId;
-          radio.addEventListener('change',()=>{group.survivorId=row.id;});label.append(radio,create('span','',`${row.title}\n${row.url}\n${row.path||''}\n${row.dateAdded?new Date(row.dateAdded).toISOString():''}\n${row.tags.join(', ')}`));section.append(label);}
-        section.append(create('div','helper-text',l('Merge tags')+': '+[...new Set(group.rows.flatMap(row=>row.tags))].join(', ')));body.append(section);
+          radio.addEventListener('change',()=>{group.survivorId=row.id;});label.append(radio,create('span','',`${row.title}\n${row.url}\n${row.path||''}\n${row.dateAdded?dateText(row.dateAdded):''}\n${row.tags.join(', ')}`));section.append(label);}
+        if(near){const label=create('label','feature-field');const keep=create('input');keep.type='checkbox';keep.addEventListener('change',()=>{if(keep.checked)skipped.add(group);else skipped.delete(group);updateCounts();merge.updateAvailability();});label.append(keep,create('span','',l('Keep all bookmarks of this group')));section.append(label);}
+        const tagNames=[...new Set(group.rows.flatMap(row=>row.tags))];if(tagNames.length)section.append(create('div','helper-text',l('Merge tags')+': '+tagNames.join(', ')));body.append(section);
       }
-      button('Merge and remove duplicates',async()=>{const prepared=await prepareDuplicateMerge(groups,options());state.tagsByBookmark=prepared.map;closeDialog();await handleDeleteMany(prepared.toDelete,{skipConfirm:true,expectedNodes:new Map(prepared.toDelete.map(row=>[row.id,row]))});},body,{primary:true});
+      const merge=button('Merge and remove duplicates',async()=>{const prepared=await prepareDuplicateMerge(groups.filter(group=>!skipped.has(group)),identity);state.tagsByBookmark=prepared.map;closeDialog();await handleDeleteMany(prepared.toDelete,{skipConfirm:true,expectedNodes:new Map(prepared.toDelete.map(row=>[row.id,row]))});},body,{primary:true,enabled:()=>skipped.size<groups.length});
     });
   }
   async function showSavedViews(){
@@ -159,11 +176,14 @@ export function createFeatureTools({state,create,trapFocus,t,setToast,downloadTe
   async function showImportPreview(items,warnings=[],parserExcluded=0){
     const preview=buildImportPreview(items,flattenLiveTree(await getBookmarkTree()),options());
     openDialog('Import bookmarks…',({body,status,button,select,report})=>{
-      body.append(create('p','',l('Imports are flat; folder paths and original dates are descriptive.')));
-      body.append(create('p','',l('Supported bookmarks in this file')+': '+preview.rows.length));
+      const hasFolders=preview.rows.some(row=>importFolders(row).length>0);
+      body.append(create('p','',l(hasFolders?'Original dates are descriptive; the browser sets new ones.':'Imports are flat; folder paths and original dates are descriptive.')));
+      body.append(create('p','',l('Supported bookmarks in this file')+': '+formatNumber(preview.rows.length)));
       body.append(create('p','',resultText('Matches / repeated / excluded',[preview.matches,preview.repeated,preview.excluded+parserExcluded])));
       const destination=select('Destination',[]);
       const policy=select('Duplicate policy',[['skip','Skip matches'],['keep','Keep all'],['merge','Merge tags']]);
+      const keepFolders=create('input');keepFolders.type='checkbox';
+      if(hasFolders){const label=create('label','feature-field');label.append(keepFolders,create('span','',l('Recreate the folders of the file in the destination')));body.append(label);}
       for(const warning of warnings)body.append(create('p','helper-text',String(warning?.message||warning)));
       if(preview.excludedRows.length){body.append(create('h3','',l('Excluded items')));previewRows(body,preview.excludedRows,(item)=>item.append(create('div','helper-text',l('Excluded: unsupported URL'))));}
       const content=create('div');body.append(content);
@@ -171,8 +191,8 @@ export function createFeatureTools({state,create,trapFocus,t,setToast,downloadTe
       policy.addEventListener('change',updatePreview);updatePreview();technicalDetails(body,{warnings,items:preview.rows});
       body.append(create('p','helper-text',l('The preview uses current matches. Import rechecks the library before applying.')));
       const apply=button('Import bookmarks',async()=>{
-        const result=await importBookmarks(preview.rows,destination.value,{policy:policy.value,parseOptions:options(),validateDestination:true});
-        status.textContent=resultText('Created / merged / skipped / failed / remaining',[result.created,result.merged,result.skipped,result.failed,result.notAttempted])+(result.storageFailure?' '+result.storageFailure:'');
+        const result=await importBookmarks(preview.rows,destination.value,{policy:policy.value,parseOptions:options(),validateDestination:true,keepFolders:keepFolders.checked});
+        status.textContent=resultText('Created / merged / skipped / failed / remaining',[result.created,result.merged,result.skipped,result.failed,result.notAttempted])+(result.foldersCreated?' '+l('Folders created')+': '+result.foldersCreated+'.':'')+(result.storageFailure?' '+result.storageFailure:'');
         status.classList.toggle('error',Boolean(result.failed || result.storageFailure));
         logger?.info('import_succeeded',{count:result.created,merged:result.merged,skipped:result.skipped,failed:result.failed,notAttempted:result.notAttempted});
         apply.dataset.applied='true';apply.disabled=true;operationResults(body,[...result.operation.items,...preview.rows.slice(result.operation.items.length).map(item=>({...item,status:'pending'}))]);
@@ -183,6 +203,31 @@ export function createFeatureTools({state,create,trapFocus,t,setToast,downloadTe
       },body,{primary:true,enabled:()=>Boolean(preview.rows.length && destination.value)});
       destination.addEventListener('change',()=>apply.updateAvailability());destinations(destination).then(()=>apply.updateAvailability()).catch(report);
       body.append(create('p','helper-text',l('Snapshots and recovery journals contain bookmark URLs, titles and tags. Review them before sharing.')));
+    });
+  }
+  async function showBackups(){
+    const settings=await loadBackupSettings();let backups=await listBackups();
+    openDialog('Backups',({body,status,button,select,report})=>{
+      body.append(create('p','',l('A backup is a snapshot of bookmarks, folders and tags. It stays in this browser and is lost when you remove the extension, so save important ones to a file.')));
+      const interval=select('Automatic backup',[['0','Off'],['1','Every day'],['7','Every week'],['30','Every month']]);interval.value=String(settings.intervalDays);
+      interval.addEventListener('change',()=>saveBackupInterval(Number(interval.value)).then(()=>{status.textContent=l('Saved.');},report));
+      body.append(create('p','helper-text',l('The newest {{count}} backups are kept. A backup is skipped when nothing changed.',{count:BACKUP_LIMIT})));
+      button('Back up now',async()=>{await createBackup();backups=await listBackups();update();status.textContent=l('Backup saved.');},body,{primary:true});
+      const list=create('div','feature-backup-list');body.append(list);
+      function update(){
+        list.replaceChildren();
+        if(!backups.length)list.append(create('p','',l('No backups yet.')));
+        for(const backup of backups){
+          const row=create('div','feature-group');
+          row.append(create('strong','',dateText(backup.createdAt)),create('div','helper-text',l('Bookmarks: {{bookmarks}} · folders: {{folders}} · {{size}} KB',{bookmarks:backup.bookmarks,folders:backup.folders,size:Math.max(1,Math.round(backup.size/1024))})));
+          const actions=create('div','footer-actions wrap');row.append(actions);
+          button('Restore…',async()=>showSnapshotRestore(await loadBackup(backup.id)),actions);
+          button('Save to a file',async()=>saveSnapshotFile(await loadBackup(backup.id)),actions);
+          button('Delete backup',async()=>{await deleteBackup(backup.id);backups=await listBackups();update();status.textContent=l('Backup deleted.');},actions);
+          list.append(row);
+        }
+      }
+      update();
     });
   }
   async function showDiagnostics(){
@@ -205,7 +250,8 @@ export function createFeatureTools({state,create,trapFocus,t,setToast,downloadTe
     const targets=[...targetRows()];const eligible=buildScanTargets(targets,options());
     openDialog('Resumable scan',({body,status,button})=>{
       body.append(create('p','',scopeText(targets)));
-      body.append(create('p','',l('Unique supported URLs to check')+': '+eligible.length));
+      body.append(create('p','',l('Unique supported URLs to check')+': '+formatNumber(eligible.length)));
+      if(eligible.length>HEALTH_CACHE_MAX_ENTRIES)body.append(create('p','helper-text',l('Storage may not keep every result of a scan this large. Links with a problem are kept first.')));
       body.append(create('p','',l('A paused scan can be resumed after reopening the dashboard.')));
       body.append(create('p','helper-text',l('Closing this dialog pauses the scan. Reopen Resumable scan to continue.')));
       const progress=create('div','feature-scan-progress');progress.setAttribute('aria-live','polite');body.append(progress);
@@ -213,7 +259,7 @@ export function createFeatureTools({state,create,trapFocus,t,setToast,downloadTe
       let controls=[];
       const unavailable=()=>state.isInspectingHealth || state.inspectLaunchPending || state.resumableScanRunning;
       const unfinished=()=>job && !['completed','canceled'].includes(job.status);
-      const update=current=>{job=current;const values=scanCoverage(current);progress.textContent=resultText('Completed / total / remaining',[values.completed,values.total,values.remaining])+' · '+l(labels[values.status])+(current?.status==='failed' && current.lastError?': '+current.lastError:'');for(const control of controls)control.updateAvailability();};update(job);
+      const update=current=>{job=current;const values=scanCoverage(current);progress.textContent=!current?l(labels.none):resultText('Completed / total / remaining',[values.completed,values.total,values.remaining])+' · '+l(labels[values.status])+(current?.status==='failed' && current.lastError?': '+current.lastError:'')+(current?.notKept?' · '+l('Healthy results not kept')+': '+current.notKept:'');if(controls.length)acknowledge.parentElement.hidden=!unfinished();for(const control of controls)control.updateAvailability();};update(job);
       // permissionHeld: the caller already obtained the grant in this click. Firefox rejects a second
       // permissions.request() once the click handler has awaited anything else, so it is not asked again.
       const execute=async({permissionHeld=false}={})=>{
@@ -225,7 +271,7 @@ export function createFeatureTools({state,create,trapFocus,t,setToast,downloadTe
         try{job=await runScanJob(job.id,{fetchHealth:inspectUrlHealth,onProgress:update,shouldStop:()=>stopScan});update(job);await refresh();}
         finally{runningJob=null;state.resumableScanRunning=false;job=await loadScanJob();update(job);}
       };
-      const acknowledge=create('input');acknowledge.type='checkbox';const label=create('label','feature-field');label.append(acknowledge,create('span','',l('Starting a new scan replaces the previous progress.')));body.append(label);
+      const acknowledge=create('input');acknowledge.type='checkbox';const label=create('label','feature-field');label.append(acknowledge,create('span','',l('Starting a new scan replaces the previous progress.')));label.hidden=!unfinished();body.append(label);
       const start=button('Start new scan',async()=>{if(!await ensureHealthPermission())throw new Error('Health scan permission denied.');if(!open)return;job=await createScanJob(targets,options());update(job);await execute({permissionHeld:true});},body,{primary:true,enabled:()=>!unavailable() && eligible.length>0 && eligible.length<=50000 && (!unfinished() || acknowledge.checked)});
       const resume=button('Resume scan',()=>execute(),body,{enabled:()=>!unavailable() && Boolean(job && ['ready','paused','failed'].includes(job.status))});
       const pause=button('Pause scan',async()=>{await pauseScan();update(await loadScanJob());},body,{enabled:()=>job?.status==='running' || Boolean(runningJob)});
@@ -257,5 +303,5 @@ export function createFeatureTools({state,create,trapFocus,t,setToast,downloadTe
     const values=scanCoverage(job);return {completed:values.completed,total:values.total,status:job.status};
   }
   window.addEventListener('pagehide',()=>{if(runningJob){stopScan=true;void pauseScan().catch(()=>{});}},{once:true});
-  return {exportSnapshot,pickSnapshot,showSnapshotRestore,showDuplicatePreview,showSavedViews,showBulkTags,showImportPreview,showDiagnostics,showScan,showPalette,getScanProgress,closeDialog,isDialogOpen:()=>Boolean(dialog),undoBulkTags,appendScanSummary};
+  return {exportSnapshot,pickSnapshot,showSnapshotRestore,showDuplicatePreview,showNearDuplicates,showSavedViews,showBulkTags,showImportPreview,showBackups,showDiagnostics,showScan,showPalette,getScanProgress,closeDialog,isDialogOpen:()=>Boolean(dialog),undoBulkTags,appendScanSummary};
 }

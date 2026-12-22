@@ -10,6 +10,7 @@
  * (shown through `errorMessage`). Folder titles are set as text only.
  */
 
+import { foldText } from '../core/text-fold.js';
 import { createIconButton, createIconElement } from './icon-system.js';
 import { trapFocus } from './ui-utils.js';
 
@@ -117,8 +118,8 @@ export function openFolderManager({ labels, loadFolders, actions, deleteBlockedR
 
     function render() {
       list.textContent = '';
-      const needle = query.trim().toLocaleLowerCase();
-      const rows = needle ? folders.filter((folder) => folder.path.toLocaleLowerCase().includes(needle)) : folders;
+      const needle = foldText(query.trim());
+      const rows = needle ? folders.filter((folder) => foldText(folder.path).includes(needle)) : folders;
       if (!rows.length) list.append(el('div', 'folder-picker-empty', labels.noFolders));
       for (const folder of rows) {
         const depth = needle ? 0 : folder.depth;

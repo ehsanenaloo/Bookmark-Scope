@@ -177,7 +177,6 @@ export function createOverlayTools(deps) {
 
     const intro = create('section', 'about-intro');
     intro.append(
-      create('div', 'about-kicker', t('Bookmark control without the sludge.')),
       create('div', 'about-copy about-copy-muted', l('Find, organize and clean up your Chrome bookmarks by page, site and domain.'))
     );
 
@@ -347,30 +346,32 @@ export function createOverlayTools(deps) {
     menu.addEventListener('click', (event) => event.stopPropagation());
     applyFixedMenuPosition(menu, state.headerMenuPosition);
 
-    menu.append(
-      createDashboardMenuItem('info', t('About'), async () => { state.aboutOpen = true; render(); }, { menu: 'header' }),
-      ...(getBookmarksManagerUrl() ? [createDashboardMenuItem('bookmarks', t('Open Chrome bookmarks'), async () => sendMessage(runtimeMessages.openUrl(getBookmarksManagerUrl())), { menu: 'header' })] : []),
-      createDashboardMenuItem('settings', t('Settings'), async () => sendMessage(runtimeMessages.openUrl(getRuntimeUrl('pages/options/options.html'))), { menu: 'header' })
-    );
+    const managerUrl = getBookmarksManagerUrl();
+    const items = create('div', 'overflow-items');
+    const addItem = (icon, label, handler) => {
+      const item = createDashboardMenuItem(icon, label, handler, { menu: 'header' });
+      item.classList.add('overflow-item');
+      item.firstChild.classList.add('overflow-item-icon');
+      items.append(item);
+    };
+    addItem('settings', t('Settings'), async () => sendMessage(runtimeMessages.openUrl(getRuntimeUrl('pages/options/options.html'))));
+    if (managerUrl) addItem('bookmarks', t('Open Chrome bookmarks'), async () => sendMessage(runtimeMessages.openUrl(managerUrl)));
+    addItem('guide', l('User guide'), async () => sendMessage(runtimeMessages.openUrl(USER_GUIDE_URL)));
+    addItem('info', t('About'), async () => { state.aboutOpen = true; render(); });
 
-    menu.append(create('div', 'dashboard-header-menu-divider'));
+    const themeSection = create('div', 'overflow-theme-block');
+    themeSection.append(create('div', 'overflow-label', t('Theme')), createThemeControls());
 
-    const themeSection = create('div', 'dashboard-header-menu-theme');
-    themeSection.append(create('div', 'dashboard-header-menu-section-title', t('Theme')));
-    const themeControls = createThemeControls();
-    themeControls.classList.add('dashboard-theme-controls-menu');
-    themeSection.append(themeControls);
-
-    const paletteSection = create('div', 'dashboard-header-menu-palette');
-    paletteSection.append(create('div', 'dashboard-header-menu-section-title', t('Color palette')));
-    const paletteButtons = create('div', 'dashboard-palette-controls');
+    const paletteSection = create('div', 'overflow-sort-block');
+    paletteSection.append(create('div', 'overflow-label', t('Color palette')));
+    const paletteButtons = create('div', 'overflow-palette-buttons');
     [
       [COLOR_PALETTES.TEAL,    t('Teal'),    '#00897b'],
       [COLOR_PALETTES.BLUE,    t('Blue'),    '#1a73e8'],
       [COLOR_PALETTES.INDIGO,  t('Indigo'),  '#3949ab'],
       [COLOR_PALETTES.NEUTRAL, t('Neutral'), '#5f6368']
     ].forEach(([value, label, color]) => {
-      const btn = create('button', `palette-swatch-btn${state.colorPalette === value ? ' active' : ''}`);
+      const btn = create('button', `overflow-swatch${state.colorPalette === value ? ' active' : ''}`);
       btn.type = 'button';
       btn.title = label;
       btn.dataset.paletteControl = value;
@@ -382,7 +383,7 @@ export function createOverlayTools(deps) {
     });
     paletteSection.append(paletteButtons);
 
-    menu.append(themeSection, paletteSection);
+    menu.append(items, themeSection, paletteSection);
 
     root.append(menu);
     clampFixedMenuToViewport(menu);

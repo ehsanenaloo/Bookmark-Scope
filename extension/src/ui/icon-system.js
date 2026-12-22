@@ -12,6 +12,7 @@ const SVG_ATTRS = 'viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill
 
 const LUCIDE_PATHS = {
   'arrow-down-to-line': '<path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>',
+  'book': '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/>',
   'bookmark-plus': '<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/><line x1="12" x2="12" y1="7" y2="13"/><line x1="15" x2="9" y1="10" y2="10"/>',
   'bookmark': '<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>',
   'check': '<path d="M20 6 9 17l-5-5"/>',
@@ -132,6 +133,7 @@ const ICON_ALIASES = {
   repair: 'wrench',
   selected: 'list-checks',
   layers: 'layers',
+  guide: 'book',
   help: 'circle-help'
 };
 

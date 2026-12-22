@@ -5,6 +5,7 @@
 
 import { runtimeMessages } from '../runtime/messages.js';
 import { HEALTH_STATUSES } from '../core/constants.js';
+import { featureText } from '../locales/feature-messages.js';
 
 export function getHealthKey(bookmark) {
   return bookmark?.parsed?.normalizedPageKey || bookmark?.url || '';
@@ -26,6 +27,11 @@ export function getHealthRecord(bookmark, healthByKey = {}) {
   };
 }
 
+/** The site answered, but would not say whether the page works (401, 403, 429). */
+export function isNotCheckable(record) {
+  return record?.status === HEALTH_STATUSES.UNKNOWN && Boolean(record.statusCode);
+}
+
 export function summarizeHealth(items, healthByKey = {}) {
   const summary = {
     checked: 0,
@@ -34,7 +40,8 @@ export function summarizeHealth(items, healthByKey = {}) {
     broken: 0,
     serverError: 0,
     unreachable: 0,
-    unknown: 0
+    unknown: 0,
+    notCheckable: 0
   };
   const seen = new Set();
   for (const item of items || []) {
@@ -47,6 +54,7 @@ export function summarizeHealth(items, healthByKey = {}) {
       continue;
     }
     summary.checked += 1;
+    if (isNotCheckable(record)) summary.notCheckable += 1;
     switch (record.status) {
       case HEALTH_STATUSES.HEALTHY:
         summary.healthy += 1;
@@ -80,11 +88,25 @@ export function getBookmarksByHealthStatus(statuses, items, healthByKey = {}) {
   });
 }
 
+/**
+ * Address a redirected bookmark can be repaired to, or '' when there is nothing
+ * to change. The final address of a response never carries the #fragment, so the
+ * saved one is kept unless the redirect brought its own.
+ */
+export function getRepairUrl(bookmark, record) {
+  if (record?.status !== HEALTH_STATUSES.REDIRECTED || !record.finalUrl) return '';
+  try {
+    const saved = new URL(bookmark.url);
+    const target = new URL(record.finalUrl);
+    if (saved.hash && !target.hash) target.hash = saved.hash;
+    return target.href === saved.href ? '' : target.href;
+  } catch {
+    return '';
+  }
+}
+
 export function getRedirectedBookmarks(items, healthByKey = {}) {
-  return (items || []).filter((bookmark) => {
-    const record = getHealthRecord(bookmark, healthByKey);
-    return record && record.status === HEALTH_STATUSES.REDIRECTED && record.finalUrl && record.finalUrl !== bookmark.url;
-  });
+  return (items || []).filter((bookmark) => getRepairUrl(bookmark, getHealthRecord(bookmark, healthByKey)));
 }
 
 export function healthLabel(record, t) {
@@ -101,6 +123,7 @@ export function healthLabel(record, t) {
     case HEALTH_STATUSES.UNREACHABLE:
       return record.timedOut ? t('Timed out') : t('Unreachable');
     case HEALTH_STATUSES.UNKNOWN:
+      if (isNotCheckable(record)) return featureText('Could not check {{code}}', { code: record.statusCode });
       return record?.checkedAt || record?.error || record?.skipped ? t('Check failed') : t('Unchecked');
     default:
       return t('Unchecked');
@@ -108,7 +131,7 @@ export function healthLabel(record, t) {
 }
 
 export function healthBadgeClass(record) {
-  if (!record) return 'duplicate-badge';
+  if (!record || isNotCheckable(record)) return 'duplicate-badge';
   if (record.status === HEALTH_STATUSES.UNKNOWN && (record?.checkedAt || record?.error || record?.skipped)) {
     return 'duplicate-badge health-unreachable';
   }
@@ -126,15 +149,6 @@ export function healthBadgeClass(record) {
     default:
       return 'duplicate-badge';
   }
-}
-
-export function bookmarkStatusBadgeClass(label) {
-  const normalized = String(label || '').toLowerCase();
-  if (normalized.startsWith('old ')) return 'duplicate-badge status-old';
-  if (normalized.includes('duplicate')) return 'duplicate-badge status-duplicate';
-  if (normalized.includes('untitled')) return 'duplicate-badge status-untitled';
-  if (normalized.includes('collision')) return 'duplicate-badge status-collision';
-  return 'duplicate-badge';
 }
 
 export function shouldSkipHealthFetch(url) {

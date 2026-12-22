@@ -153,6 +153,7 @@ html[dir="rtl"] .feature-dialog-head { padding: var(--space-4) var(--space-5) va
 .feature-status.error { background: var(--danger-bg); color: var(--danger-fg); border-top-color: var(--danger-line); }
 
 .feature-field {
+  min-height: 24px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

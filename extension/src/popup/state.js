@@ -36,6 +36,8 @@ function createUiSlice() {
     view: 'site',
     folderIds: null,
     groupByFolder: false,
+    // Rows the next list render must load at least, so a redraw can keep the scroll position.
+    restoreRowCount: 0,
     toast: null,
     footerTab: '',
     footerAutoRotate: true,

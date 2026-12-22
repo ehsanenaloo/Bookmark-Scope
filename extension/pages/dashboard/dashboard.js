@@ -12,7 +12,6 @@ import {
   MERGE_STRATEGIES,
   CLEANUP_FILTERS,
   OLD_BOOKMARK_DAYS,
-  HEALTH_STATUSES,
   HEALTH_SCAN_TIMEOUT_MS,
   HEALTH_SCAN_CONCURRENCY,
   THEME_MODES,
@@ -30,12 +29,13 @@ import {
   getCleanupSummary,
   invalidateBookmarkCache
 } from '../../src/core/bookmark-utils.js';
+import { findFoldedRanges } from '../../src/core/text-fold.js';
 import { getMatchTarget, matchesMode } from '../../src/core/url-utils.js';
 import { applyTheme, applyPalette, loadStoredTheme, loadStoredPalette, saveThemeMode, saveColorPalette, watchSystemTheme } from '../../src/ui/theme-utils.js';
 import { loadDashboardPreferences, saveDashboardPreferences, saveReviewSessions, saveCleanupHistory, saveReviewReminderPreferences, setPinOnboardingVisible } from '../../src/services/preferences-service.js';
 import { iconSvg, createIconButton, createIconElement } from '../../src/ui/icon-system.js';
-import { formatDateTime, formatNumber, initI18n, t, translateTree } from '../../src/locales/i18n.js';
-import { createFaviconNode, debounce, trapFocus, getHostnameSafe } from '../../src/ui/ui-utils.js';
+import { formatDateTime, formatNumber, initI18n, joinParts, t, translateTree } from '../../src/locales/i18n.js';
+import { announce, createFaviconNode, debounce, rememberFocus, trapFocus, getHostnameSafe, clearForRedraw, updateToast } from '../../src/ui/ui-utils.js';
 import { isoNow, makeStableId, now } from '../../src/platform/time.js';
 import {
   addBookmarkEventListeners,
@@ -49,7 +49,8 @@ import {
   queryTabs,
   removeBookmark,
   sendRuntimeMessage,
-  updateBookmark
+  updateBookmark,
+  hasBookmarksApi
 } from '../../src/platform/browser-api.js';
 import {
   getHealthKey,
@@ -57,9 +58,9 @@ import {
   summarizeHealth,
   getBookmarksByHealthStatus,
   getRedirectedBookmarks,
+  getRepairUrl,
   healthLabel,
   healthBadgeClass,
-  bookmarkStatusBadgeClass,
   inspectUrlHealth as inspectUrlHealthRecord,
   runWithConcurrency
 } from '../../src/dashboard/health.js';
@@ -76,11 +77,13 @@ import { openFolderManager } from '../../src/ui/folder-manager.js';
 import { createSelectionTools } from '../../src/dashboard/selection-tools.js';
 import { createInspectTools } from '../../src/dashboard/inspect-tools.js';
 import { downloadTextFile, createCsvFile, parseImportedFilePreview } from '../../src/dashboard/import-export-tools.js';
-import { loadImportJournal } from '../../src/services/import-service.js';
+import { deleteImportRecords, loadImportJournal, markImportRecordsReviewed, reconcileImportJournal, trimImportJournal } from '../../src/services/import-service.js';
+import { trimRestoreJournal } from '../../src/services/snapshot-service.js';
 import { parseImportedThirdPartyFile } from '../../src/services/third-party-import.js';
 import { createDashboardState } from '../../src/dashboard/state.js';
+import { createSiteAccessTools, hasSiteAccess } from '../../src/dashboard/site-access.js';
 import { createFeatureTools } from '../../src/dashboard/feature-tools.js';
-import { featureText } from '../../src/locales/feature-messages.js';
+import { NO_BOOKMARKS_API, featureText } from '../../src/locales/feature-messages.js';
 import { createCommandRegistry } from '../../src/dashboard/command-registry.js';
 import { MESSAGE_TYPES, runtimeMessages } from '../../src/runtime/messages.js';
 import { createLogger } from '../../src/services/diagnostics-service.js';
@@ -98,7 +101,7 @@ const app = document.getElementById('app');
 let searchInputRef = null;
 let importInputRef = null;
 
-// Virtual scroller instance for the flat bookmark list
+// Virtual scroller instance for the bookmark list (flat or grouped)
 let _virtualScroller = null;
 const virtualRowHeights = new Map(); // preserve measured offsets across list rebuilds
 
@@ -218,6 +221,8 @@ function getActiveScopeLabel() {
   return state.target?.label || modeLabel(state.mode) || t('Unknown scope');
 }
 
+const siteAccessTools = createSiteAccessTools({ state, t, setToast, showConfirmDialog: (...args) => showConfirmDialog(...args) });
+
 const inspectTools = createInspectTools({
   state,
   t,
@@ -239,7 +244,8 @@ const inspectTools = createInspectTools({
   getSelectedBookmarks,
   modeLabel,
   getSelectionCount: getSelectedCount,
-  getActiveScopeLabel
+  getActiveScopeLabel,
+  afterCheckOffer: siteAccessTools.afterCheckOffer
 });
 const {
   cancelHealthInspection,
@@ -282,6 +288,7 @@ const actionTools = createActionTools({
 
 const {
   handleOpen,
+  handleOpenMany,
   handleRepairRedirects,
   handleCopySelectedUrls,
   handleDeleteMany,
@@ -387,7 +394,7 @@ const renderTools = createRenderTools({
   getRuntimeUrl,
   getCleanupSummary,
   getHealthRecord,
-  handleOpen,
+  handleOpenMany,
   buildInspectButton,
   inspectBookmarksHealth,
   renderItem,
@@ -432,7 +439,8 @@ const {
   renderToolbar,
   renderBulkBar,
   renderGroupDisplayControl,
-  renderBookmarkGroup
+  buildGroupRows,
+  renderGroupRow
 } = renderTools;
 
 const {
@@ -480,34 +488,16 @@ function formatAgeHuman(days) {
 function createHighlightedFragment(text, query) {
   const fragment = document.createDocumentFragment();
   const source = String(text || '');
-  const needle = String(query || '').trim();
-  if (!needle) {
-    fragment.append(document.createTextNode(source));
-    return fragment;
-  }
-
-  const lowerSource = source.toLowerCase();
-  const lowerNeedle = needle.toLowerCase();
-  let startIndex = 0;
-
-  while (startIndex < source.length) {
-    const matchIndex = lowerSource.indexOf(lowerNeedle, startIndex);
-    if (matchIndex == -1) {
-      fragment.append(document.createTextNode(source.slice(startIndex)));
-      break;
-    }
-
-    if (matchIndex > startIndex) {
-      fragment.append(document.createTextNode(source.slice(startIndex, matchIndex)));
-    }
-
+  let position = 0;
+  for (const [start, end] of findFoldedRanges(source, query)) {
+    if (start > position) fragment.append(document.createTextNode(source.slice(position, start)));
     const mark = document.createElement('mark');
     mark.className = 'highlight-match';
-    mark.textContent = source.slice(matchIndex, matchIndex + needle.length);
+    mark.textContent = source.slice(start, end);
     fragment.append(mark);
-    startIndex = matchIndex + needle.length;
+    position = end;
   }
-
+  if (position < source.length || !source) fragment.append(document.createTextNode(source.slice(position)));
   return fragment;
 }
 
@@ -630,15 +620,11 @@ async function savePreferences() {
   await saveDashboardPreferences({
     sort: state.sort,
     duplicatesOnly: state.duplicatesOnly,
-    ignoreQueryString: state.ignoreQueryString,
-    ignoreHashFragment: state.ignoreHashFragment,
-    popupWidth: state.popupWidth,
-    mergeStrategy: state.mergeStrategy,
     cleanupFilter: state.cleanupFilter,
     sidebarCollapsed: state.sidebarCollapsed,
     groupBy: state.groupBy,
     groupSort: state.groupSort
-  }, () => state.inspectAbortRequested);
+  });
 }
 
 function create(tag, className, text) {
@@ -789,13 +775,15 @@ function updateThemeControls() {
 function createThemeControls() {
   const wrap = create('div', 'theme-controls dashboard-theme-controls');
   const items = [
-    { mode: THEME_MODES.SYSTEM, icon: 'system', title: t('Follow system theme') },
     { mode: THEME_MODES.LIGHT, icon: 'light', title: t('Use light theme') },
-    { mode: THEME_MODES.DARK, icon: 'dark', title: t('Use dark theme') }
+    { mode: THEME_MODES.DARK, icon: 'dark', title: t('Use dark theme') },
+    { mode: THEME_MODES.SYSTEM, icon: 'system', title: t('Follow system theme') }
   ];
   for (const item of items) {
     const button = createIconButton(item.icon, item.title, 'icon-button mono-icon-button theme-button');
     button.dataset.themeControl = item.mode;
+    button.classList.toggle('active', item.mode === state.themeMode);
+    button.setAttribute('aria-pressed', item.mode === state.themeMode ? 'true' : 'false');
     button.addEventListener('click', () => updateThemeMode(item.mode));
     wrap.append(button);
   }
@@ -822,6 +810,9 @@ function recalculateVisibleBookmarks() {
     : state.allBookmarks.filter((bookmark) => matchesMode(bookmark, state.target, state.mode));
   state.scopeSummary = getCleanupSummary(state.scopedBookmarks);
   state.scopeFolderCount = new Set(state.scopedBookmarks.map((bookmark) => bookmark.path || 'Root')).size;
+
+  // The `health:` search reads the status from the bookmark, so saved results are applied first.
+  for (const bookmark of state.scopedBookmarks) bookmark.healthStatus = state.healthByKey[getHealthKey(bookmark)]?.status || '';
 
   const filtered = filterScopedBookmarks(
     state.scopedBookmarks,
@@ -875,6 +866,33 @@ function setToast(message, options = {}) {
   }
 }
 
+/** Settles cut-off imports and restores, and offers import records the user has not saved yet. */
+async function checkRecoveryRecords() {
+  try {
+    await reconcileImportJournal();
+    await trimImportJournal();
+    await trimRestoreJournal();
+  } catch (error) {
+    await logger.warn('recovery_check_failed', { message: error?.message || String(error) });
+  }
+  try {
+    // A record that is still running belongs to an import in another tab.
+    const unfinished = Object.values(await loadImportJournal()).filter((operation) => !['completed', 'running'].includes(operation.status) && !operation.reviewed);
+    if (!unfinished.length) return;
+    const ids = unfinished.map((operation) => operation.id);
+    setToast(t('Import recovery'), { error: true, persist: true, actionLabel: t('JSON'), action: async () => {
+      downloadTextFile('bookmark-scope-import-recovery.json', JSON.stringify(unfinished, null, 2), 'application/json');
+      await markImportRecordsReviewed(ids);
+      setToast(featureText('The records are in the downloaded file. Delete them from the browser?'), { persist: true, actionLabel: t('Delete'), action: async () => {
+        await deleteImportRecords(ids);
+        setToast(featureText('Recovery records deleted from the browser.'));
+      } });
+    } });
+  } catch (error) {
+    await logger.warn('recovery_records_failed', { message: error?.message || String(error) });
+  }
+}
+
 function clearToast() {
   window.clearTimeout(setToast.timeoutId);
   state.toast = null;
@@ -920,17 +938,17 @@ async function handleSaveReviewSession() {
   const session = buildSessionSnapshot();
   state.reviewSessions = [session, ...state.reviewSessions.filter((item) => item.id !== session.id)].slice(0, 20);
   await persistReviewSessions();
-  setToast(t('Saved review session for {{scope}}. Future-you now has breadcrumbs.', { scope: modeLabel(state.mode).toLowerCase() }));
+  setToast(t('Saved review session for {{scope}}.', { scope: modeLabel(state.mode).toLowerCase() }));
   render();
 }
 
 async function handleRestoreReviewSession(sessionId) {
   const session = state.reviewSessions.find((item) => item.id === sessionId);
   if (!session) {
-    setToast(t('That saved session evaporated.'), { error: true });
+    setToast(t('This saved session no longer exists.'), { error: true });
     return;
   }
-  state.mode = session.mode || MATCH_MODES.DOMAIN;
+  state.mode = state.target?.valid && session.mode ? session.mode : DASHBOARD_MODE;
   state.query = session.query || '';
   state.cleanupFilter = session.cleanupFilter || CLEANUP_FILTERS.ALL;
   state.duplicatesOnly = Boolean(session.duplicatesOnly);
@@ -947,7 +965,7 @@ async function handleRestoreReviewSession(sessionId) {
 async function handleDeleteReviewSession(sessionId) {
   state.reviewSessions = state.reviewSessions.filter((item) => item.id !== sessionId);
   await persistReviewSessions();
-  setToast(t('Saved session deleted. Memory is now slightly more selective.'));
+  setToast(t('Saved session deleted.'));
   render();
 }
 
@@ -1020,15 +1038,12 @@ async function init() {
     // runs after refresh when we know which bookmark ids still exist.
     try {
       state.tagsByBookmark = await loadTagsMap();
-    const importJournal = await loadImportJournal();
-    const unfinishedImports = Object.values(importJournal).filter(operation => operation.status !== 'completed');
-    if (unfinishedImports.length) {
-      setToast(t('Import recovery'), { error: true, persist: true, actionLabel: t('JSON'), action: () => downloadTextFile('bookmark-scope-import-recovery.json', JSON.stringify(unfinishedImports, null, 2), 'application/json') });
-    }
     } catch (error) {
       await logger.warn('tags_load_failed', { message: error?.message || String(error) });
       state.tagsByBookmark = {};
     }
+
+    await checkRecoveryRecords();
 
     await refreshData();
 
@@ -1061,7 +1076,7 @@ async function init() {
   } catch (error) {
     await logger.error('init_failed', { message: error?.message || String(error) });
     console.error(error);
-    renderFatal(t('The popup face-planted during startup.'), error);
+    renderFatal(featureText('Something went wrong.'), hasBookmarksApi() ? error : new Error(featureText(NO_BOOKMARKS_API)));
   }
 }
 
@@ -1072,11 +1087,18 @@ async function init() {
  *   the right-clicked URL so the domain scope resolves immediately.
  * - action=find-duplicates → switch mode to PAGE, cleanup filter to
  *   DUPLICATES, and pre-populate target with the URL.
+ * - action=show-problems → search for bookmarks whose link has a problem.
  *
  * Silent no-op when no params are present.
  */
 function applyContextMenuParams() {
   const params = parseDashboardContextParams(window.location.search);
+  if (params?.action === CONTEXT_MENU_ACTIONS.SHOW_PROBLEMS) {
+    state.query = 'health:bad';
+    state.cleanupFilter = CLEANUP_FILTERS.ALL;
+    state.duplicatesOnly = false;
+    return;
+  }
   if (!params || !params.url) return;
   const target = getMatchTarget(params.url, getParseOptions());
   if (!target.valid) return;
@@ -1124,7 +1146,7 @@ function getExportItems(scope = 'selected') {
 async function handleExport(format, scope = 'selected') {
   const items = getExportItems(scope);
   if (!items.length) {
-    setToast(t('Nothing to export from {{scope}}. Empty pockets, empty file.', { scope }), { error: true });
+    setToast(t('Nothing to export from {{scope}}.', { scope }), { error: true });
     return;
   }
   const stamp = isoNow().replace(/[:.]/g, '-');
@@ -1203,8 +1225,56 @@ async function handleImportFile(file) {
   } catch (error) {
     console.error(error);
     await logger.error('import_failed', { message: error?.message || String(error) });
-    setToast(t('Import failed. The file fought back and won.'), { error: true });
+    setToast(t('Import failed. The file could not be read.'), { error: true });
   }
+}
+
+function startEditing(bookmarkId) {
+  state.editingBookmarkId = bookmarkId;
+  render();
+  // Without focus in a field, typed letters would run the single-key shortcuts.
+  const field = app.querySelector('[data-draft-field="title"]');
+  field?.focus();
+  field?.select();
+}
+
+function showEntireLibrary() {
+  state.mode = DASHBOARD_MODE;
+  recalculateVisibleBookmarks();
+  render();
+}
+
+function clearSearchAndFilters() {
+  state.query = '';
+  state.activeTagFilter = [];
+  clearCleanupFilters();
+  savePreferences();
+  recalculateVisibleBookmarks();
+  state.focusSearchAfterRender = true;
+  render();
+}
+
+function createEmptyState(title, copy, actionLabel, action) {
+  const empty = create('div', 'empty-state');
+  empty.append(create('h2', 'empty-title', title));
+  if (copy) empty.append(create('div', 'empty-copy', copy));
+  if (actionLabel) {
+    const button = create('button', 'ghost-button', actionLabel);
+    button.type = 'button';
+    button.addEventListener('click', action);
+    empty.append(button);
+  }
+  return empty;
+}
+
+function createListEmptyState() {
+  if (!state.allBookmarks.length) {
+    return createEmptyState(t('No bookmarks yet'), t('Import bookmarks from a file, or save a page in your browser.'), t('Import bookmarks…'), () => triggerImportPicker());
+  }
+  if (state.query || state.duplicatesOnly || state.cleanupFilter !== CLEANUP_FILTERS.ALL || state.activeTagFilter?.length) {
+    return createEmptyState(featureText('No bookmarks match this filter.'), '', t('Clear search and filters'), clearSearchAndFilters);
+  }
+  return createEmptyState(t('No bookmarks for {{mode}}', { mode: modeLabel(state.mode).toLowerCase() }), '', t('Entire library'), showEntireLibrary);
 }
 
 function attachKeyboardShortcuts() {
@@ -1254,23 +1324,15 @@ function attachKeyboardShortcuts() {
 
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
-    if (event.key === KEYBOARD_SHORTCUTS.MODE_PAGE) {
-      state.mode = MATCH_MODES.PAGE;
-      await savePreferences();
-      recalculateVisibleBookmarks();
-      render();
-      return;
-    }
-    if (event.key === KEYBOARD_SHORTCUTS.MODE_HOST) {
-      state.mode = MATCH_MODES.HOST;
-      await savePreferences();
-      recalculateVisibleBookmarks();
-      render();
-      return;
-    }
-    if (event.key === KEYBOARD_SHORTCUTS.MODE_DOMAIN) {
-      state.mode = MATCH_MODES.DOMAIN;
-      await savePreferences();
+    const scopeMode = {
+      [KEYBOARD_SHORTCUTS.MODE_PAGE]: MATCH_MODES.PAGE,
+      [KEYBOARD_SHORTCUTS.MODE_HOST]: MATCH_MODES.HOST,
+      [KEYBOARD_SHORTCUTS.MODE_DOMAIN]: MATCH_MODES.DOMAIN
+    }[event.key];
+    if (scopeMode) {
+      // Without a page the dashboard was opened for, there is nothing to match.
+      if (!state.target?.valid) return;
+      state.mode = scopeMode;
       recalculateVisibleBookmarks();
       render();
       return;
@@ -1305,8 +1367,7 @@ function attachKeyboardShortcuts() {
       const active = getActiveBookmark();
       if (active) {
         event.preventDefault();
-        state.editingBookmarkId = active.id;
-        render();
+        startEditing(active.id);
       }
       return;
     }
@@ -1341,6 +1402,9 @@ function attachKeyboardShortcuts() {
         recalculateVisibleBookmarks();
       } else if (state.selectedIds.size) {
         state.selectedIds.clear();
+      } else if (state.mode !== DASHBOARD_MODE) {
+        state.mode = DASHBOARD_MODE;
+        recalculateVisibleBookmarks();
       } else {
         clearToast();
       }
@@ -1352,7 +1416,9 @@ function attachKeyboardShortcuts() {
 const commands = createCommandRegistry({
   snapshotExport: { label:'Export snapshot', run:()=>featureTools.exportSnapshot() },
   snapshotRestore: { label:'Restore snapshot', run:()=>featureTools.pickSnapshot() },
+  backups: { label:'Backups', run:()=>featureTools.showBackups() },
   duplicatePreview: { label:'Duplicate preview', run:()=>featureTools.showDuplicatePreview() },
+  nearDuplicates: { label:'Near duplicates', run:()=>featureTools.showNearDuplicates() },
   savedViews: { label:'Saved views', run:()=>featureTools.showSavedViews() },
   bulkTags: { label:'Bulk tags', run:()=>featureTools.showBulkTags() },
   resumableScan: { label:'Resumable scan', run:()=>featureTools.showScan() },
@@ -1362,6 +1428,7 @@ const commands = createCommandRegistry({
   inspectVisible: { label:'Inspect visible', run:()=>inspectBookmarksHealth(getInspectTargetBookmarks()) },
   deleteSelected: { label:'Delete selected', run:()=>handleDeleteMany(getSelectedBookmarks()) },
   repairRedirects: { label:'Repair redirected', run:()=>handleRepairRedirects() },
+  removeSiteAccess: { label:'Remove site access', run:()=>siteAccessTools.removeSiteAccess() },
   clearHealth: { label:'Clear cached health data', run:()=>handleClearHealthData() },
   manageFolders: { label:'Manage folders…', run:()=>folderTools.openFolders() },
   moveSelected: { label:'Move to folder…', run:()=>folderTools.moveBookmarksToFolder(getSelectedBookmarks()) },
@@ -1376,19 +1443,6 @@ const commands = createCommandRegistry({
     state.sidebarCollapsed = !state.sidebarCollapsed;
     await savePreferences();
     await logger.info('sidebar_toggled', { collapsed: state.sidebarCollapsed });
-    render();
-  },
-  async updatePreference(name, value, needsReload = false) {
-    state[name] = value;
-    await savePreferences();
-    if (name === 'popupWidth') applyPopupWidth();
-    if (needsReload) {
-      invalidateBookmarkCache();
-      await refreshData();
-    } else {
-      recalculateVisibleBookmarks();
-    }
-    await logger.debug('preference_updated', { name, needsReload });
     render();
   }
 });
@@ -1407,6 +1461,7 @@ const toolsMenu = createToolsMenu({
       duplicateGroups: getScopeSummary().duplicateGroupCount,
       redirected: getRedirectedBookmarks(state.visibleBookmarks, state.healthByKey).length,
       healthEntries: Object.keys(state.healthByKey || {}).length,
+      siteAccess: await hasSiteAccess().catch(() => false),
       scan: await featureTools.getScanProgress().catch(() => null)
     };
   }
@@ -1580,7 +1635,7 @@ function renderTagFilterStrip() {
     chip.type = 'button';
     chip.setAttribute('aria-pressed', isActive ? 'true' : 'false');
     chip.append(create('span', 'tag-filter-chip-label', tag));
-    chip.append(create('span', 'tag-filter-chip-count', String(count)));
+    chip.append(create('span', 'tag-filter-chip-count', formatNumber(count)));
     chip.addEventListener('click', () => toggleTagFilter(tag));
     strip.append(chip);
   }
@@ -1723,6 +1778,9 @@ function renderItem(bookmark) {
   const item = create('div', `item${state.activeBookmarkId === bookmark.id ? ' active-item' : ''}${state.compactMode ? ' item-compact' : ''}`);
   const top = create('div', 'item-top');
   item.dataset.bookmarkId = bookmark.id;
+  // The buttons of every row have the same names, so the row says which bookmark they belong to.
+  item.setAttribute('role', 'group');
+  item.setAttribute('aria-label', bookmark.title || bookmark.url);
   item.tabIndex = -1;
   item.draggable = true;
   attachDragHandlers(item, bookmark);
@@ -1734,7 +1792,8 @@ function renderItem(bookmark) {
     render();
   });
 
-  const leading = create('div', 'item-leading');
+  // A label, so a click next to the small box counts too.
+  const leading = create('label', 'item-leading');
   const selector = create('input', 'item-checkbox');
   selector.type = 'checkbox';
   selector.setAttribute('aria-label', `${featureText('Select bookmark')}: ${bookmark.title || bookmark.url}${bookmark.title ? ` — ${bookmark.url}` : ''}`);
@@ -1747,13 +1806,18 @@ function renderItem(bookmark) {
   const body = create('div', 'item-body');
 
   if (state.editingBookmarkId === bookmark.id) {
+    const draft = state.editDraft?.id === bookmark.id ? state.editDraft : null;
     const titleInput = create('input', 'edit-input');
-    titleInput.value = bookmark.title;
-    titleInput.placeholder = 'Bookmark title';
+    titleInput.dataset.draftField = 'title';
+    titleInput.value = draft?.title ?? bookmark.title;
+    titleInput.placeholder = t('Title');
+    titleInput.setAttribute('aria-label', t('Title'));
 
     const urlInput = create('input', 'edit-input');
-    urlInput.value = bookmark.url;
-    urlInput.placeholder = 'Bookmark URL';
+    urlInput.dataset.draftField = 'url';
+    urlInput.value = draft?.url ?? bookmark.url;
+    urlInput.placeholder = t('URL');
+    urlInput.setAttribute('aria-label', t('URL'));
     urlInput.style.marginTop = '8px';
 
     const actions = create('div', 'item-actions');
@@ -1767,8 +1831,12 @@ function renderItem(bookmark) {
     });
 
     [titleInput, urlInput].forEach((input) => {
+      input.addEventListener('input', () => {
+        state.editDraft = { ...(state.editDraft?.id === bookmark.id ? state.editDraft : { id: bookmark.id }), [input.dataset.draftField]: input.value };
+      });
       input.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        if (event.key === 'Enter' && !event.isComposing) {
+          event.preventDefault();
           handleSaveEdit(bookmark.id, titleInput.value, urlInput.value);
         }
       });
@@ -1792,7 +1860,7 @@ function renderItem(bookmark) {
   const hostChip = create('div', 'item-host-pill', getBookmarkHostLabel(bookmark.url));
   hostChip.title = getBookmarkHostLabel(bookmark.url);
   metaRow.append(hostChip);
-  if (bookmark.path && bookmark.path !== 'Bookmarks bar' && bookmark.path !== 'Root') {
+  if (bookmark.path && !bookmark.onBar && !bookmark.inRoot) {
     const pathInline = create('div', 'item-path-inline');
     pathInline.dir = 'auto';
     pathInline.title = bookmark.path;
@@ -1810,18 +1878,18 @@ function renderItem(bookmark) {
   const chips = create('div', 'item-chips');
   body.append(headline, subline);
   const badges = [];
-  if (bookmark.isDuplicate) badges.push(t('Duplicate URL'));
-  if (bookmark.isUntitled) badges.push(t('Untitled'));
-  if (bookmark.isOld) badges.push(t('Old · {{age}}', { age: formatAgeCompact(bookmark.ageDays) }));
-  if (bookmark.hasTitleCollision) badges.push(t('Title collision'));
+  if (bookmark.isDuplicate) badges.push(['status-duplicate', t('Duplicate URL')]);
+  if (bookmark.isUntitled) badges.push(['status-untitled', t('Untitled')]);
+  if (bookmark.isOld) badges.push(['status-old', t('Old · {{age}}', { age: formatAgeCompact(bookmark.ageDays) })]);
+  if (bookmark.hasTitleCollision) badges.push(['status-collision', t('Title collision')]);
   const healthRecord = getHealthRecord(bookmark);
   if (badges.length || healthRecord) {
     const badgeRow = create('div', 'badge-row');
-    badges.forEach((label) => badgeRow.append(create('div', bookmarkStatusBadgeClass(label), label)));
+    badges.forEach(([status, label]) => badgeRow.append(create('div', `duplicate-badge ${status}`, label)));
     if (healthRecord) {
       const badge = create('div', healthBadgeClass(healthRecord), healthLabel(healthRecord, t));
       if (healthRecord.finalUrl && healthRecord.finalUrl !== bookmark.url) badge.title = `${t('Redirects to')}: ${healthRecord.finalUrl}`;
-      if (healthRecord.error) badge.title = healthRecord.error;
+      if (healthRecord.error) badge.title = featureText(healthRecord.error);
       badgeRow.append(badge);
     }
     chips.append(badgeRow);
@@ -1864,6 +1932,9 @@ function renderItem(bookmark) {
       input.type = 'text';
       input.placeholder = t('+ add tag');
       input.maxLength = 48; // gentle: actual cap is enforced in normaliseTag
+      input.dataset.draftField = 'tag';
+      input.value = state.tagDraft?.id === bookmark.id ? state.tagDraft.value : '';
+      input.addEventListener('input', () => { state.tagDraft = { id: bookmark.id, value: input.value }; });
       input.addEventListener('click', (event) => event.stopPropagation());
       input.addEventListener('mousedown', (event) => event.stopPropagation());
       input.addEventListener('keydown', (event) => {
@@ -1871,9 +1942,11 @@ function renderItem(bookmark) {
           event.preventDefault();
           const value = input.value.trim();
           if (!value) return;
+          state.tagDraft = null;
           handleAddTag(bookmark.id, value);
           input.value = '';
         } else if (event.key === 'Escape') {
+          state.tagDraft = null;
           input.value = '';
           input.blur();
         }
@@ -1893,8 +1966,6 @@ function renderItem(bookmark) {
     await sendMessage(runtimeMessages.openBookmarkFolder(bookmark.parentId));
   });
 
-  const redirectRecord = getHealthRecord(bookmark);
-  const canRepair = !!(redirectRecord && redirectRecord.status === HEALTH_STATUSES.REDIRECTED && redirectRecord.finalUrl && redirectRecord.finalUrl !== bookmark.url);
   const moreWrap = create('div', 'item-more-wrap');
   const more = createIconButton('more', t('More actions'), `icon-button item-more-button more-row-action row-icon-button${state.rowMenuBookmarkId === bookmark.id ? ' active' : ''}`);
   more.dataset.bookmarkId = bookmark.id;
@@ -1923,7 +1994,8 @@ function renderItem(bookmark) {
 
 function buildSidebarPanel(titleText, helperText) {
   const panel = create('div', 'sidebar-panel');
-  if (titleText) panel.append(create('div', 'review-card-title', titleText));
+  // The flyout has the title in its own header.
+  if (titleText && !isSidebarOverlayMode()) panel.append(create('div', 'review-card-title', titleText));
   if (helperText) panel.append(create('div', 'helper-text', helperText));
   return panel;
 }
@@ -1939,6 +2011,7 @@ function createDetailsField(label, value, title = '') {
 
 function renderDetailsDrawer(root) {
   const drawer = create('aside', 'dashboard-drawer');
+  drawer.setAttribute('aria-label', t('Details'));
   const active = getActiveBookmark();
   if (!active) {
     const empty = create('div', 'drawer-empty');
@@ -1966,7 +2039,7 @@ function renderDetailsDrawer(root) {
   open.addEventListener('click', () => handleOpen(active.url));
   const edit = create('button', 'ghost-button drawer-tertiary-action', t('Edit'));
   edit.type = 'button';
-  edit.addEventListener('click', () => { state.editingBookmarkId = active.id; render(); });
+  edit.addEventListener('click', () => startEditing(active.id));
   const folder = create('button', 'ghost-button drawer-secondary-action', t('Show folder'));
   folder.type = 'button';
   folder.addEventListener('click', () => sendMessage(runtimeMessages.openBookmarkFolder(active.parentId)));
@@ -2029,7 +2102,7 @@ function renderDetailsDrawer(root) {
     body.append(createDetailsField(t('Redirects to'), healthRecord.finalUrl, healthRecord.finalUrl));
   }
   if (healthRecord?.error) {
-    body.append(createDetailsField(t('Health note'), healthRecord.error, healthRecord.error));
+    body.append(createDetailsField(t('Health note'), featureText(healthRecord.error), featureText(healthRecord.error)));
   }
   drawer.append(body);
   root.append(drawer);
@@ -2094,8 +2167,10 @@ function appendSidebarPanelContent(scroll) {
   }
 
   if (state.sidebarTab === 'health') {
+    const unhealthy = health.broken + health.serverError + health.unreachable;
+    const notChecked = health.checked - health.healthy - health.redirected - unhealthy;
     const totalUniqueVisible = new Set(state.visibleBookmarks.map((bookmark) => getHealthKey(bookmark))).size;
-    const healthPanel = buildSidebarPanel(t('Health'), featureText('{{checked}}/{{total}} unique addresses checked · {{redirected}} redirected · {{unhealthy}} unhealthy.', { checked: formatNumber(health.checked), total: formatNumber(totalUniqueVisible), redirected: formatNumber(health.redirected), unhealthy: formatNumber(health.broken + health.serverError + health.unreachable) }));
+    const healthPanel = buildSidebarPanel(t('Health'), featureText('{{checked}}/{{total}} unique addresses checked · {{redirected}} redirected · {{unhealthy}} unhealthy.', { checked: formatNumber(health.checked), total: formatNumber(totalUniqueVisible), redirected: formatNumber(health.redirected), unhealthy: formatNumber(unhealthy) }));
     const actions = create('div', 'footer-actions wrap');
     const inspectButton = buildInspectButton(getInspectButtonLabel(), getInspectTargetBookmarks().length || totalUniqueVisible, 'ghost-button');
     inspectButton.addEventListener('click', () => inspectBookmarksHealth(getInspectTargetBookmarks()));
@@ -2108,7 +2183,8 @@ function appendSidebarPanelContent(scroll) {
     [
       createSummaryRow(t('Healthy'), formatNumber(health.healthy)),
       createSummaryRow(t('Redirected'), formatNumber(health.redirected)),
-      createSummaryRow(t('Unhealthy'), formatNumber(health.broken + health.serverError + health.unreachable), 'warning'),
+      createSummaryRow(t('Unhealthy'), formatNumber(unhealthy), 'warning'),
+      ...(notChecked ? [createSummaryRow(t('Could not check'), formatNumber(notChecked))] : []),
       createSummaryRow(t('Next review'), reminder.enabled ? reminder.statusLabel : t('Manual'))
     ].forEach((row) => stats.append(row));
     healthPanel.append(stats);
@@ -2152,8 +2228,7 @@ function appendSidebarPanelContent(scroll) {
     } else {
       const empty = create('div', 'sidebar-panel-empty');
       empty.append(
-        create('div', 'review-card-title', t('Nothing has happened yet')),
-        create('div', 'helper-text', t('This panel will wake up after you inspect links, repair redirects, import, or delete bookmarks.'))
+        create('div', 'review-card-title', t('Nothing has happened yet'))
       );
       historyPanel.append(empty);
     }
@@ -2209,17 +2284,17 @@ function renderSidebar(root) {
   rail.append(collapseButton);
 
   const tabs = [
-    ['overview', t('Overview'), 'overview', t('Stats')],
-    ['cleanup', t('Cleanup'), 'cleanup', t('Clean')],
-    ['health', t('Health'), 'health', t('Health')],
-    ['history', t('Activity'), 'history', t('Activity')]
+    ['overview', t('Overview')],
+    ['cleanup', t('Cleanup')],
+    ['health', t('Health')],
+    ['history', t('Activity')]
   ];
-  tabs.forEach(([value, label, icon, shortLabel]) => {
+  tabs.forEach(([value, label]) => {
     const button = create('button', `sidebar-tab sidebar-rail-tab${state.sidebarTab === value ? ' active' : ''}`);
     button.type = 'button';
     button.title = label;
     button.setAttribute('aria-label', label);
-    button.innerHTML = `<span class="sidebar-tab-icon">${iconSvg(icon)}</span><span class="sidebar-tab-label">${shortLabel}</span>`;
+    button.innerHTML = `<span class="sidebar-tab-icon">${iconSvg(value)}</span><span class="sidebar-tab-label">${label}</span>`;
     button.addEventListener('click', () => {
       if (isSidebarOverlayMode()) {
         const isSameTab = state.sidebarTab === value;
@@ -2253,12 +2328,7 @@ function renderSidebar(root) {
 
 function renderListPane(listPane) {
   if (state.mode !== DASHBOARD_MODE && !state.target?.valid) {
-    const empty = create('div', 'empty-state');
-    empty.append(
-      create('h2', 'empty-title', t('This page is not supported')),
-      create('div', 'empty-copy', t('Open a normal http or https page. Chrome internal pages are weird little goblins.'))
-    );
-    listPane.append(empty);
+    listPane.append(createEmptyState(t('This page is not supported'), '', t('Entire library'), showEntireLibrary));
     return;
   }
 
@@ -2268,8 +2338,16 @@ function renderListPane(listPane) {
   const visibleCleanup = state.visibleSummary || getCleanupSummary(state.visibleBookmarks);
   const headCopy = create('div', 'dashboard-list-head-copy');
   const summary = create('div', 'summary-line', t('{{shown}} shown · {{total}} total', { shown: formatNumber(state.visibleBookmarks.length), total: formatNumber(scopedBookmarks.length) }));
-  const helper = create('div', 'helper-text', t('{{duplicates}} duplicate groups · {{old}} old · {{untitled}} untitled · {{collisions}} title collisions{{grouping}}.', { duplicates: formatNumber(scopeCleanup.duplicateGroupCount), old: formatNumber(scopeCleanup.oldCount), untitled: formatNumber(visibleCleanup.untitledCount), collisions: formatNumber(visibleCleanup.titleCollisionCount), grouping: state.groupBy !== GROUP_BY_OPTIONS.FLAT ? t(' · {{grouping}}', { grouping: groupByLabel(state.groupBy).toLowerCase() }) : '' }));
+  const issues = [
+    ['{{count}} duplicate groups', scopeCleanup.duplicateGroupCount],
+    ['{{count}} old', scopeCleanup.oldCount],
+    ['{{count}} untitled', visibleCleanup.untitledCount],
+    ['{{count}} collisions', visibleCleanup.titleCollisionCount]
+  ].filter(([, count]) => count).map(([text, count]) => t(text, { count: formatNumber(count) }));
+  if (state.groupBy !== GROUP_BY_OPTIONS.FLAT) issues.push(groupByLabel(state.groupBy).toLowerCase());
+  const helper = create('div', 'helper-text', joinParts(issues));
   headCopy.append(summary, helper);
+  announce(summary.textContent);
 
   const headActions = create('div', 'dashboard-list-head-actions');
   const primaryActions = create('div', 'dashboard-head-action-group dashboard-list-primary-actions');
@@ -2312,7 +2390,7 @@ function renderListPane(listPane) {
     };
 
     const openBtn = makeIconBtn(iconSvg('open'), t('Open selected'));
-    openBtn.addEventListener('click', async () => { for (const b of getSelectedBookmarks()) await handleOpen(b.url); });
+    openBtn.addEventListener('click', () => handleOpenMany(getSelectedBookmarks()));
 
     const inspectBtn = makeIconBtn(iconSvg('inspect'), getInspectButtonLabel());
     inspectBtn.addEventListener('click', () => inspectBookmarksHealth(getInspectTargetBookmarks()));
@@ -2323,10 +2401,7 @@ function renderListPane(listPane) {
     const copyBtn = makeIconBtn(iconSvg('copy'), t('Copy URLs'));
     copyBtn.addEventListener('click', handleCopySelectedUrls);
 
-    const redirectedSelected = selected.filter((bookmark) => {
-      const record = getHealthRecord(bookmark, state.healthByKey);
-      return record && record.status === HEALTH_STATUSES.REDIRECTED && record.finalUrl && record.finalUrl !== bookmark.url;
-    });
+    const redirectedSelected = getRedirectedBookmarks(selected, state.healthByKey);
     const repairBtn = makeIconBtn(iconSvg('repair'), t('Repair redirected'));
     repairBtn.disabled = redirectedSelected.length === 0;
     repairBtn.addEventListener('click', () => handleRepairRedirects(redirectedSelected));
@@ -2342,6 +2417,12 @@ function renderListPane(listPane) {
     mainHead.append(selBar, headActions);
   } else {
     primaryActions.append(selectAll, inspectVisibleHead);
+    if (state.mode !== DASHBOARD_MODE) {
+      const wholeLibrary = create('button', 'ghost-button compact-list-button', t('Entire library'));
+      wholeLibrary.type = 'button';
+      wholeLibrary.addEventListener('click', showEntireLibrary);
+      primaryActions.prepend(wholeLibrary);
+    }
     if (state.groupBy !== GROUP_BY_OPTIONS.FLAT) {
       const groupDisplay = renderGroupDisplayControl();
       if (groupDisplay) primaryActions.prepend(groupDisplay);
@@ -2388,47 +2469,28 @@ function renderListPane(listPane) {
   listScroll.scrollTop = state.listScrollTop || 0;
   listScroll.addEventListener('scroll', () => { state.listScrollTop = listScroll.scrollTop; state.lastListScrollAt = performance.now(); }, { passive: true });
   if (!state.visibleBookmarks.length) {
-    const empty = create('div', 'empty-state');
-    const emptyTitle = state.cleanupFilter !== CLEANUP_FILTERS.ALL
-      ? t('No {{filter}} bookmarks', { filter: cleanupFilterLabel(state.cleanupFilter).toLowerCase() })
-      : (state.mode === DASHBOARD_MODE ? t('No bookmarks in this library view') : t('No bookmarks for {{mode}}', { mode: modeLabel(state.mode).toLowerCase() }));
-    const emptyCopy = state.cleanupFilter !== CLEANUP_FILTERS.ALL
-      ? t('This filter came up empty. Try switching back to All or running a different cleanup pass.')
-      : t('That is either clean organization or neglected chaos. Hard to tell from here.');
-    empty.append(
-      create('h2', 'empty-title', emptyTitle),
-      create('div', 'empty-copy', emptyCopy)
-    );
-    listScroll.append(empty);
+    listScroll.append(createListEmptyState());
   } else {
-    if (state.groupBy === GROUP_BY_OPTIONS.FLAT) {
-      const list = create('div', 'list');
-      // Always append list first so it is in the DOM before scroller mounts
-      listScroll.append(list);
+    const grouped = state.groupBy !== GROUP_BY_OPTIONS.FLAT;
+    const rows = grouped ? buildGroupRows(getGroupedVisibleBookmarks()) : state.visibleBookmarks;
+    const renderRow = grouped ? renderGroupRow : renderItem;
+    const list = create('div', grouped ? 'list grouped-list' : 'list');
+    // Always append list first so it is in the DOM before scroller mounts
+    listScroll.append(list);
 
-      if (state.visibleBookmarks.length > VIRTUAL_SCROLL_THRESHOLD) {
-        // Destroy previous scroller if it exists
-        if (_virtualScroller) { _virtualScroller.destroy(); _virtualScroller = null; }
-        // Virtual scroller manages children of .list (spacers + rendered items)
-        _virtualScroller = createVirtualScroller({
-          container: list,
-          viewport: listScroll,
-          rowHeights: virtualRowHeights,
-          items: state.visibleBookmarks,
-          renderItem,
-        });
-        _virtualScroller.mount();
-      } else {
-        // Small list: destroy any lingering scroller and render directly
-        if (_virtualScroller) { _virtualScroller.destroy(); _virtualScroller = null; }
-        state.visibleBookmarks.forEach((bookmark) => list.append(renderItem(bookmark)));
-      }
+    if (_virtualScroller) { _virtualScroller.destroy(); _virtualScroller = null; }
+    if (rows.length > VIRTUAL_SCROLL_THRESHOLD) {
+      // Virtual scroller manages children of .list (spacers + rendered rows)
+      _virtualScroller = createVirtualScroller({
+        container: list,
+        viewport: listScroll,
+        rowHeights: virtualRowHeights,
+        items: rows,
+        renderItem: renderRow,
+      });
+      _virtualScroller.mount();
     } else {
-      // Grouped view: destroy virtual scroller (groups handle their own rendering)
-      if (_virtualScroller) { _virtualScroller.destroy(); _virtualScroller = null; }
-      const grouped = create('div', 'grouped-list');
-      getGroupedVisibleBookmarks().forEach((group) => grouped.append(renderBookmarkGroup(group)));
-      listScroll.append(grouped);
+      rows.forEach((row) => list.append(renderRow(row)));
     }
   }
   listPane.append(listScroll);
@@ -2437,17 +2499,13 @@ function renderListPane(listPane) {
 function renderList(root) {
   const workspace = create('div', `dashboard-body${state.sidebarCollapsed ? ' sidebar-collapsed' : ''}`);
   const sidebar = create('aside', 'dashboard-sidebar');
+  sidebar.setAttribute('aria-label', t('Overview'));
   const content = create('section', 'dashboard-content');
   const listPane = create('div', 'dashboard-list-pane');
 
   if (state.mode !== DASHBOARD_MODE && !state.target?.valid) {
     renderSidebar(sidebar);
-    const empty = create('div', 'empty-state');
-    empty.append(
-      create('h2', 'empty-title', t('This page is not supported')),
-      create('div', 'empty-copy', t('Open a normal http or https page. Chrome internal pages are weird little goblins.'))
-    );
-    content.append(empty);
+    content.append(createEmptyState(t('This page is not supported'), '', t('Entire library'), showEntireLibrary));
     workspace.append(sidebar, content);
     root.append(workspace);
     return;
@@ -2467,8 +2525,7 @@ function renderRowMenuOverlay(root) {
   if (!state.rowMenuBookmarkId || !state.rowMenuPosition) return;
   const bookmark = getBookmarkById(state.rowMenuBookmarkId);
   if (!bookmark) return;
-  const redirectRecord = getHealthRecord(bookmark);
-  const canRepair = !!(redirectRecord && redirectRecord.status === HEALTH_STATUSES.REDIRECTED && redirectRecord.finalUrl && redirectRecord.finalUrl !== bookmark.url);
+  const canRepair = Boolean(getRepairUrl(bookmark, getHealthRecord(bookmark)));
 
   const menu = create('div', 'item-more-menu item-more-menu-portal');
   applyFixedMenuPosition(menu, state.rowMenuPosition);
@@ -2478,9 +2535,7 @@ function renderRowMenuOverlay(root) {
   editAction.addEventListener('click', () => {
     state.rowMenuBookmarkId = null;
     state.rowMenuPosition = null;
-    state.editingBookmarkId = bookmark.id;
-    // Edit mode requires list re-render to show inline editor; use full render
-    render();
+    startEditing(bookmark.id);
   });
   const moveAction = create('button', 'row-menu-item', featureText('Move to folder…'));
   moveAction.type = 'button';
@@ -2522,9 +2577,7 @@ function renderFooter(root) {
   const shortcuts = create('div', 'dashboard-kbd-hints');
   [
     ['/', t('Search')],
-    ['1', t('Page')],
-    ['2', t('Host')],
-    ['3', t('Domain')],
+    ...(state.target?.valid ? [['1', t('Page')], ['2', t('Host')], ['3', t('Domain')]] : []),
     ['↑↓', t('Navigate')],
     ['⌫', t('Delete')]
   ].forEach(([key, label]) => {
@@ -2539,7 +2592,10 @@ function renderFooter(root) {
 }
 
 function renderToast(root) {
-  if (!state.toast) return;
+  updateToast(root, state.toast, createToastNode);
+}
+
+function createToastNode() {
   const toast = create('div', `toast${state.toast.error ? ' error-copy' : ''}`);
   toast.setAttribute('role', 'alert');
   toast.setAttribute('aria-live', 'assertive');
@@ -2558,7 +2614,7 @@ function renderToast(root) {
     toast.append(action);
   }
 
-  root.append(toast);
+  return toast;
 }
 
 const DASHBOARD_LIST_PANE_SELECTOR = '.dashboard-list-pane';
@@ -2574,6 +2630,8 @@ const SIDEBAR_SELECTOR = '.dashboard-sidebar';
 function renderListOnly() {
   try {
     rememberListScroll();
+    const field = prepareDraftFields();
+    const restoreFocus = prepareFocus();
     const listPane = app.querySelector(DASHBOARD_LIST_PANE_SELECTOR);
     const sidebar = app.querySelector(SIDEBAR_SELECTOR);
     if (!listPane || !sidebar) { render(); return; }
@@ -2584,8 +2642,17 @@ function renderListOnly() {
     listPane.textContent = '';
     renderListPane(listPane);
 
+    const drawer = app.querySelector('.dashboard-drawer');
+    if (drawer) {
+      const holder = create('div');
+      renderDetailsDrawer(holder);
+      drawer.replaceWith(...holder.childNodes);
+    }
+
     translateTree(app);
     _restoreScrollAndFocus();
+    restoreDraftField(field);
+    restoreFocus();
   } catch {
     render();
   }
@@ -2599,8 +2666,7 @@ const PORTAL_SELECTORS = [
   '.dashboard-header-menu-portal',
   '.dashboard-list-head-menu-portal',
   '.item-more-menu-portal',
-  '.modal-overlay',
-  '.toast'
+  '.modal-overlay'
 ];
 
 function renderOverlaysOnly() {
@@ -2626,11 +2692,44 @@ function renderOverlaysOnly() {
 function renderToastOnly() {
   try {
     if (!app.childElementCount) { render(); return; }
-    app.querySelectorAll('.toast').forEach((el) => el.remove());
     renderToast(app);
   } catch {
     render();
   }
+}
+
+// Drops drafts whose field is closed and remembers the text field in use, before the list is drawn again.
+function prepareDraftFields() {
+  if (state.editDraft && state.editDraft.id !== state.editingBookmarkId) state.editDraft = null;
+  if (state.tagDraft && state.tagDraft.id !== state.activeBookmarkId) state.tagDraft = null;
+  const field = document.activeElement;
+  if (state.focusSearchAfterRender || !field?.dataset?.draftField || !app.contains(field)) return null;
+  return {
+    name: field.dataset.draftField,
+    bookmarkId: field.closest('[data-bookmark-id]')?.dataset.bookmarkId || '',
+    start: field.selectionStart,
+    end: field.selectionEnd
+  };
+}
+
+function prepareFocus() {
+  const inRow = Boolean(document.activeElement?.closest?.('[data-bookmark-id]'));
+  const restore = rememberFocus(app);
+  return () => {
+    // The scroll position was just restored; the virtual list draws the rows at that position now.
+    if (inRow) _virtualScroller?.refresh();
+    restore();
+  };
+}
+
+function restoreDraftField(field) {
+  if (!field) return;
+  // The scroll position was just restored; the virtual list draws the rows at that position now.
+  _virtualScroller?.refresh();
+  const input = app.querySelector(`[data-bookmark-id="${CSS.escape(field.bookmarkId)}"] [data-draft-field="${field.name}"]`);
+  if (!input) return;
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(field.start, field.end);
 }
 
 function _restoreScrollAndFocus() {
@@ -2666,7 +2765,9 @@ function _restoreScrollAndFocus() {
 function render() {
   document.title = t('Bookmark Scope — Library Dashboard');
   try {
-    app.textContent = '';
+    const field = prepareDraftFields();
+    const restoreFocus = prepareFocus();
+    clearForRedraw(app, state.toast);
     searchInputRef = null;
 
     if (!isSidebarOverlayMode()) state.sidebarOverlayOpen = false;
@@ -2677,7 +2778,7 @@ function render() {
     renderToolbar(panel);
     renderList(panel);
     renderFooter(panel);
-    app.append(panel);
+    app.prepend(panel);
     renderHeaderMenuOverlay(app);
     const listHeadMenuItems = panel.querySelector('.dashboard-list-actions-menu-wrap')?._menuItems || [];
     renderListHeadMenuOverlay(app, listHeadMenuItems);
@@ -2689,21 +2790,35 @@ function render() {
     updateThemeControls();
     translateTree(app);
     _restoreScrollAndFocus();
+    restoreDraftField(field);
+    restoreFocus();
   } catch (error) {
     logger.error('render_failed', { message: error?.message || String(error) });
     console.error(error);
-    renderFatal(t('The dashboard rendered itself into a ditch.'), error);
+    renderFatal(featureText('Something went wrong.'), error);
   }
 }
 
 
 addStorageChangedListener(async (changes, areaName) => {
   if (areaName !== 'local') return;
-  if (changes[STORAGE_KEYS.TAGS_BY_BOOKMARK] || changes[STORAGE_KEYS.HEALTH_CACHE] || changes[STORAGE_KEYS.HEALTH_CACHE_GENERATION]) {
+  if (changes[STORAGE_KEYS.TAGS_BY_BOOKMARK] || changes[STORAGE_KEYS.HEALTH_RESULTS] || changes[STORAGE_KEYS.HEALTH_CACHE] || changes[STORAGE_KEYS.HEALTH_CACHE_GENERATION]) {
     state.tagsByBookmark = await loadTagsMap();
     state.healthByKey = await loadHealthCache();
     recalculateVisibleBookmarks();
     renderListOnly();
+  }
+  // Options owns these settings; an open dashboard follows them.
+  if (changes[STORAGE_KEYS.MERGE_STRATEGY]) state.mergeStrategy = changes[STORAGE_KEYS.MERGE_STRATEGY].newValue || MERGE_STRATEGIES.KEEP_NEWEST;
+  if (changes[STORAGE_KEYS.POPUP_WIDTH]) {
+    state.popupWidth = changes[STORAGE_KEYS.POPUP_WIDTH].newValue || POPUP_WIDTHS.COMFORTABLE;
+    applyPopupWidth();
+  }
+  if (changes[STORAGE_KEYS.IGNORE_QUERY] || changes[STORAGE_KEYS.IGNORE_HASH]) {
+    if (changes[STORAGE_KEYS.IGNORE_QUERY]) state.ignoreQueryString = Boolean(changes[STORAGE_KEYS.IGNORE_QUERY].newValue);
+    if (changes[STORAGE_KEYS.IGNORE_HASH]) state.ignoreHashFragment = changes[STORAGE_KEYS.IGNORE_HASH].newValue !== false;
+    await refreshData();
+    render();
   }
   if (changes[STORAGE_KEYS.LOCALE_PREFERENCE]) {
     await initI18n();

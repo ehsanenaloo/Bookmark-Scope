@@ -10,6 +10,7 @@
  * through `labels`; folder titles are set as text nodes only.
  */
 
+import { foldText } from '../core/text-fold.js';
 import { createIconButton, createIconElement } from './icon-system.js';
 import { trapFocus } from './ui-utils.js';
 
@@ -97,9 +98,9 @@ export function openFolderPicker(options) {
     overlay.append(modal);
 
     function visibleFolders() {
-      const needle = query.trim().toLocaleLowerCase();
+      const needle = foldText(query.trim());
       if (!needle) return folders;
-      return folders.filter((folder) => folder.path.toLocaleLowerCase().includes(needle));
+      return folders.filter((folder) => foldText(folder.path).includes(needle));
     }
 
     function setStatus(message) {

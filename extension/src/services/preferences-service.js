@@ -27,13 +27,15 @@ export async function loadPopupPreferences() {
   };
 }
 
-export async function savePopupPreferences({ mode, sort, ignoreQueryString, ignoreHashFragment }) {
-  return setLocalStorage({
+/** Saves only the given values, so a page that stays open cannot write back old values of the others. */
+export async function savePopupPreferences({ mode, sort, ignoreQueryString, ignoreHashFragment } = {}) {
+  const values = {
     [STORAGE_KEYS.POPUP_MODE]: mode,
     [STORAGE_KEYS.POPUP_SORT]: sort,
     [STORAGE_KEYS.IGNORE_QUERY]: ignoreQueryString,
     [STORAGE_KEYS.IGNORE_HASH]: ignoreHashFragment
-  });
+  };
+  return setLocalStorage(Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)));
 }
 
 /** The side panel's last view ('site' or 'all') and folder filter ('' for all folders). */
@@ -105,13 +107,13 @@ export async function loadDashboardPreferences() {
   };
 }
 
+/**
+ * Saves the preferences the dashboard owns. ignoreQueryString, ignoreHashFragment,
+ * popupWidth and mergeStrategy belong to Options; the dashboard only reads them.
+ */
 export async function saveDashboardPreferences({
   sort,
   duplicatesOnly,
-  ignoreQueryString,
-  ignoreHashFragment,
-  popupWidth,
-  mergeStrategy,
   cleanupFilter,
   sidebarCollapsed,
   groupBy,
@@ -120,10 +122,6 @@ export async function saveDashboardPreferences({
   return setLocalStorage({
     [DASHBOARD_STORAGE_KEYS.SORT]: sort,
     [DASHBOARD_STORAGE_KEYS.DUPLICATES_ONLY]: duplicatesOnly,
-    [STORAGE_KEYS.IGNORE_QUERY]: ignoreQueryString,
-    [STORAGE_KEYS.IGNORE_HASH]: ignoreHashFragment,
-    [STORAGE_KEYS.POPUP_WIDTH]: popupWidth,
-    [STORAGE_KEYS.MERGE_STRATEGY]: mergeStrategy,
     [DASHBOARD_STORAGE_KEYS.CLEANUP_FILTER]: cleanupFilter,
     [DASHBOARD_STORAGE_KEYS.SIDEBAR_COLLAPSED]: sidebarCollapsed,
     [DASHBOARD_STORAGE_KEYS.GROUP_BY]: groupBy,

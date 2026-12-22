@@ -21,6 +21,8 @@
  * is ~150 LOC and unit-testable.
  */
 
+import { foldText } from './text-fold.js';
+
 const SCORE_NO_MATCH = 0;
 const SCORE_EXACT_BASE = 1000;
 const BONUS_PREFIX = 50;            // query matches start of haystack
@@ -42,9 +44,9 @@ function isWordBoundary(haystack, index) {
 
 /**
  * Returns { score, matches } where `matches` is an array of indices in the
- * (lowercased) haystack that the query characters aligned with.
+ * folded haystack (see text-fold.js) that the query characters aligned with.
  *
- * Both query and haystack are matched case-insensitively. The caller is
+ * Case, accents and letter variants do not matter. The caller is
  * expected to already have trimmed/normalised both.
  *
  * @param {string} query
@@ -55,15 +57,16 @@ export function fuzzyScore(query, haystack) {
   if (!query) return { score: SCORE_NO_MATCH, matches: [] };
   if (!haystack) return { score: SCORE_NO_MATCH, matches: [] };
 
-  const q = query.toLowerCase();
-  const h = haystack.toLowerCase();
+  const q = foldText(query);
+  const h = foldText(haystack);
+  if (!q) return { score: SCORE_NO_MATCH, matches: [] };
 
   // Fast path: exact substring match.
   const idx = h.indexOf(q);
   if (idx >= 0) {
     let score = SCORE_EXACT_BASE;
     if (idx === 0) score += BONUS_PREFIX;
-    if (isWordBoundary(haystack, idx)) score += BONUS_WORD_BOUNDARY;
+    if (isWordBoundary(h, idx)) score += BONUS_WORD_BOUNDARY;
     // Shorter haystacks rank higher for exact matches — less padding around
     // the match. Cap the bonus so very short strings can't dominate.
     score += Math.max(0, 50 - h.length);
@@ -83,7 +86,7 @@ export function fuzzyScore(query, haystack) {
   while (qi < q.length && hi < h.length) {
     if (q[qi] === h[hi]) {
       score += 1;
-      if (isWordBoundary(haystack, hi)) score += BONUS_WORD_BOUNDARY;
+      if (isWordBoundary(h, hi)) score += BONUS_WORD_BOUNDARY;
       if (hi === prevMatchIndex + 1) score += BONUS_CONTIGUOUS;
       matches.push(hi);
       prevMatchIndex = hi;

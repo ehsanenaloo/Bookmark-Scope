@@ -78,18 +78,15 @@ function parseIsoOrNumeric(value) {
   return Number.isFinite(ms) && ms > 0 ? ms : 0;
 }
 
-/**
- * Splits a tag string the way Pocket and Pinboard typically emit them:
- * comma-separated or space-separated. Whitespace-only tokens are dropped;
- * the caller (tag-service.normaliseTag) handles case + length validation.
- *
- * Pocket export uses commas. Pinboard uses spaces. Raindrop emits commas
- * with optional spaces. A single function handles all three.
- */
-function splitTagString(raw) {
-  if (typeof raw !== 'string') return [];
-  return raw.split(/[\s,]+/).map((t) => t.trim()).filter(Boolean);
+/** Splits tags at a separator. A tag keeps its spaces, as in "machine learning". */
+function splitTags(raw, separator) {
+  return typeof raw === 'string' ? raw.split(separator).map((t) => t.trim()).filter(Boolean) : [];
 }
+// Pocket and Raindrop separate tags with commas (Pocket's CSV with "|"). Pinboard
+// uses spaces; its tags cannot contain one.
+const COMMA = ',';
+const PIPE = '|';
+const SPACES = /[\s,]+/;
 
 // ─── Pocket (HTML export) ────────────────────────────────────────────────────
 
@@ -135,7 +132,7 @@ export function parsePocketHtml(text) {
       title,
       url: href.trim(),
       dateAdded: parseUnixSeconds(timeRaw),
-      tags: tagsRaw ? splitTagString(decodeHtmlEntities(tagsRaw)) : []
+      tags: tagsRaw ? splitTags(decodeHtmlEntities(tagsRaw), COMMA) : []
     });
   }
 
@@ -221,7 +218,7 @@ export function parsePinboardJson(text) {
     }
     const title = String(entry.description || '').trim() || url;
     const dateAdded = parseIsoOrNumeric(entry.time);
-    const tags = entry.tags ? splitTagString(entry.tags) : [];
+    const tags = entry.tags ? splitTags(entry.tags, SPACES) : [];
     result.bookmarks.push({ title, url, dateAdded, tags });
   }
 
@@ -250,13 +247,24 @@ export function parsePinboardJson(text) {
 import { _internals as csvInternals } from '../dashboard/import-export-tools.js';
 
 export function parseRaindropCsv(text) {
+  return parseServiceCsv(text, { separator: COMMA, dateColumn: 'created', parseDate: parseIsoOrNumeric });
+}
+
+/**
+ * Pocket's CSV export: title, url, time_added (unix seconds), tags ("a|b c"), status.
+ */
+export function parsePocketCsv(text) {
+  return parseServiceCsv(text, { separator: PIPE, dateColumn: 'time_added', parseDate: parseUnixSeconds });
+}
+
+function parseServiceCsv(text, { separator, dateColumn, parseDate }) {
   const result = { bookmarks: [], errors: [] };
   const input = String(text || '');
   if (!input.trim()) return result;
   const rows = csvInternals.parseCsv(input);
   if (!rows.length) return result;
 
-  // Header lookup. Raindrop always emits a header row; if we don't see
+  // Header lookup. Both services write a header row; if we don't see
   // one, treat the first row as positional [title, url].
   const header = rows[0].map((cell) => String(cell || '').trim().toLowerCase());
   const headerHasNames = header.includes('url') || header.includes('title');
@@ -266,7 +274,8 @@ export function parseRaindropCsv(text) {
     title: headerHasNames ? header.indexOf('title') : 0,
     url: headerHasNames ? header.indexOf('url') : 1,
     tags: headerHasNames ? header.indexOf('tags') : -1,
-    created: headerHasNames ? header.indexOf('created') : -1
+    folder: headerHasNames ? header.indexOf('folder') : -1,
+    created: headerHasNames ? header.indexOf(dateColumn) : -1
   };
   // Defensive defaults if a column is missing from a re-edited export.
   if (idx.title < 0) idx.title = 0;
@@ -280,9 +289,11 @@ export function parseRaindropCsv(text) {
       continue;
     }
     const title = String(cells[idx.title] || '').trim() || url;
-    const tags = idx.tags >= 0 ? splitTagString(String(cells[idx.tags] || '')) : [];
-    const dateAdded = idx.created >= 0 ? parseIsoOrNumeric(cells[idx.created]) : 0;
-    result.bookmarks.push({ title, url, dateAdded, tags });
+    const tags = idx.tags >= 0 ? splitTags(String(cells[idx.tags] || ''), separator) : [];
+    const dateAdded = idx.created >= 0 ? parseDate(cells[idx.created]) : 0;
+    // Raindrop writes nested collections as "Work/Tools".
+    const folders = idx.folder >= 0 ? String(cells[idx.folder] || '').split('/').map((name) => name.trim()).filter(Boolean) : [];
+    result.bookmarks.push({ title, url, dateAdded, tags, ...(folders.length ? { path: folders.join(' / '), folders } : {}) });
   }
 
   pushUnsafeSkip(result.errors, unsafeSkipped);
@@ -381,6 +392,7 @@ export function parseNetscapeHtml(text) {
       title: clean(item.text).slice(0, NETSCAPE_LIMITS.maxTitleChars) || href,
       url: href,
       path: folderPath(),
+      folders: folders.filter(Boolean),
       dateAdded: netscapeDate(item.attrs.addDate),
       tags: item.attrs.tags ? decodeHtmlEntities(item.attrs.tags).split(',').map((tag) => tag.trim()).filter(Boolean) : []
     });
@@ -486,7 +498,7 @@ export function parseNetscapeHtml(text) {
 
 /**
  * Picks a parser based on filename extension + a quick content sniff.
- * Returns one of 'netscape' | 'pocket' | 'pinboard' | 'raindrop' | null.
+ * Returns one of 'netscape' | 'pocket' | 'pocket-csv' | 'pinboard' | 'raindrop' | null.
  *
  * The detection isn't bulletproof (a user could rename files) but
  * covers the common case where exports keep their default names.
@@ -503,6 +515,9 @@ export function detectImportFormat(fileName, content) {
   if (name.includes('pinboard') && (name.endsWith('.json') || text.startsWith('['))) {
     return 'pinboard';
   }
+  // Pocket's CSV is recognised by its header; the files are named "part_000000.csv".
+  const header = text.replace(/^\ufeff/, '').split(/\r?\n/, 1)[0].toLowerCase().split(',').map((cell) => cell.replace(/"/g, '').trim());
+  if (header.includes('url') && header.includes('time_added')) return 'pocket-csv';
   // Raindrop's CSV has a known column header. Sniff for it before the
   // generic CSV path.
   if (name.includes('raindrop') || /^id,title,/i.test(text.slice(0, 80))) {
@@ -527,6 +542,7 @@ export function parseImportedThirdPartyFile(fileName, content) {
   switch (format) {
     case 'netscape': return { format, ...parseNetscapeHtml(content) };
     case 'pocket': return { format, ...parsePocketHtml(content) };
+    case 'pocket-csv': return { format, ...parsePocketCsv(content) };
     case 'pinboard': return { format, ...parsePinboardJson(content) };
     case 'raindrop': return { format, ...parseRaindropCsv(content) };
     default: return null;

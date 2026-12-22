@@ -125,7 +125,7 @@ Yes, use Undo. The bookmark comes back in its folder with its tags. Browsers do 
 <details>
 <summary><b>Does it work with other bookmark managers?</b></summary>
 
-You can import from Chrome, Edge, Firefox, Safari and Brave (the `bookmarks.html` file), Pocket, Pinboard, Raindrop.io, CSV and JSON files. Imports are flat: folders are shown as a path but not created.
+You can import from Chrome, Edge, Firefox, Safari and Brave (the `bookmarks.html` file), Pocket, Pinboard, Raindrop.io, CSV and JSON files. An import can recreate the folders of the file, or put everything in one folder.
 </details>
 
 <details>

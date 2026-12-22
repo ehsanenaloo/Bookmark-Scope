@@ -5,7 +5,8 @@
 
 import { getBookmarkTree } from '../platform/browser-api.js';
 import { runtimeMessages } from '../runtime/messages.js';
-import { HEALTH_STATUSES } from '../core/constants.js';
+import { featureText } from '../locales/feature-messages.js';
+import { getRepairUrl } from './health.js';
 import { clearHealthCache, deleteHealthRecord } from '../services/health-cache-service.js';
 import { computeDropDestination, isDropTargetValid, planBatchMove } from './drag-drop-logic.js';
 import {
@@ -16,6 +17,9 @@ import {
   setTagsForBookmark,
   normaliseTag
 } from '../services/tag-service.js';
+
+const OPEN_TABS_CONFIRM = 10;
+const OPEN_TABS_LIMIT = 100;
 
 export function createActionTools(deps) {
   const {
@@ -49,57 +53,111 @@ export function createActionTools(deps) {
     await sendMessage(runtimeMessages.openUrl(url));
   }
 
+  /**
+   * Opens several bookmarks. One opens in front; more open in background tabs, so
+   * the dashboard stays in view. Many tabs need a confirmation, and there is a limit.
+   */
+  async function handleOpenMany(bookmarks) {
+    const urls = bookmarks.map((bookmark) => bookmark?.url).filter(Boolean);
+    if (urls.length > OPEN_TABS_LIMIT) {
+      setToast(featureText('You can open up to {{limit}} bookmarks at once. This is {{count}}.', { limit: formatNumber(OPEN_TABS_LIMIT), count: formatNumber(urls.length) }), { error: true });
+      return;
+    }
+    if (urls.length > OPEN_TABS_CONFIRM && !await showConfirmDialog({
+      title: featureText('Open many tabs?'),
+      message: featureText('This opens {{count}} new tabs.', { count: formatNumber(urls.length) }),
+      confirmLabel: t('Open'),
+      cancelLabel: t('Cancel')
+    })) return;
+    let failed = 0;
+    for (const url of urls) {
+      try {
+        const result = await sendMessage(runtimeMessages.openUrl(url, { background: urls.length > 1 }));
+        if (result?.success === false) failed += 1;
+      } catch { failed += 1; }
+    }
+    if (failed) setToast(featureText('Could not open {{count}} bookmarks.', { count: formatNumber(failed) }), { error: true });
+  }
+
+  let repairBusy = false;
   async function handleRepairRedirects(bookmarks = getRedirectedBookmarks(state.visibleBookmarks, state.healthByKey)) {
-    const repairs = (bookmarks || []).filter((bookmark) => {
-      const record = getHealthRecord(bookmark, state.healthByKey);
-      return record && record.status === HEALTH_STATUSES.REDIRECTED && record.finalUrl && record.finalUrl !== bookmark.url;
-    });
+    if (repairBusy) return;
+    const repairs = (bookmarks || [])
+      .map((bookmark) => ({ bookmark, url: getRepairUrl(bookmark, getHealthRecord(bookmark, state.healthByKey)) }))
+      .filter((repair) => repair.url);
 
     if (!repairs.length) {
       setToast(t('No redirected bookmarks with a usable final URL. Nothing to repair.'), { error: true });
       return;
     }
 
-    const confirmed = await showConfirmDialog({
-      title: t('Repair redirected bookmarks?'),
-      message: t('Update {{count}} redirected bookmarks to their final URL?', { count: formatNumber(repairs.length) }),
-      confirmLabel: t('Update bookmarks'),
-      cancelLabel: t('Cancel')
-    });
-    if (!confirmed) return;
+    repairBusy = true;
+    try {
+      const confirmed = await showConfirmDialog({
+        title: t('Repair redirected bookmarks?'),
+        message: t('Update {{count}} redirected bookmarks to their final URL?', { count: formatNumber(repairs.length) }),
+        confirmLabel: t('Update bookmarks'),
+        cancelLabel: t('Cancel')
+      });
+      if (!confirmed) return;
 
-    invalidateBookmarkCache();
-    // Capture each repaired bookmark's old key so we can invalidate just
-    // those entries — both in-memory and in persistent storage — rather
-    // than throwing away every health record we've ever collected.
-    const repairedKeys = [];
-    await Promise.all(repairs.map((bookmark) => {
-      const record = getHealthRecord(bookmark, state.healthByKey);
-      const oldKey = bookmark?.parsed?.normalizedPageKey || bookmark?.url || '';
-      if (oldKey) repairedKeys.push(oldKey);
-      return updateBookmark(bookmark.id, { url: record.finalUrl });
-    }));
+      const nodes = await readCurrentNodes();
+      const batch = { items: [], undoing: false };
+      let failed = 0;
+      for (const { bookmark, url } of repairs) {
+        try {
+          if (nodes.get(bookmark.id)?.url !== bookmark.url) throw new Error('Bookmark changed or is missing.');
+          const updated = await updateBookmark(bookmark.id, { url });
+          batch.items.push({ id: bookmark.id, from: bookmark.url, to: updated?.url || url, healthKey: bookmark.parsed?.normalizedPageKey || bookmark.url });
+        } catch (error) { failed++; console.error('Redirect repair failed.', error); }
+      }
 
-    for (const key of repairedKeys) {
-      delete state.healthByKey[key];
-      await deleteHealthRecord(key);
-    }
-    state.healthSummary = null;
-    state.healthLastRunAt = null;
-    await sendMessage(runtimeMessages.refreshBadge());
-    await refreshData();
-    await pushCleanupHistory({
-      type: 'repair-redirects',
-      count: repairs.length,
-      note: t('Updated redirected bookmarks to their final URL.')
-    });
-    setToast(t('Repaired {{count}} redirected bookmarks. Less detour, more signal.', { count: formatNumber(repairs.length) }));
+      // Only the results of repaired addresses are stale; the rest of the health cache stays.
+      for (const key of new Set(batch.items.map((item) => item.healthKey))) {
+        delete state.healthByKey[key];
+        try { await deleteHealthRecord(key); } catch (error) { console.error('Old health result was not removed.', error); }
+      }
+      state.healthSummary = null;
+      state.healthLastRunAt = null;
+      const count = batch.items.length;
+      await refreshAfterMutation();
+      setToast(failed
+        ? featureText('Repaired: {{count}}. Failed: {{failed}}.', { count: formatNumber(count), failed: formatNumber(failed) })
+        : t('Repaired {{count}} redirected bookmarks.', { count: formatNumber(count) }), {
+        error: failed > 0, persist: true, actionLabel: count ? t('Undo') : '', action: count ? () => undoRepairs(batch) : null
+      });
+      if (count) await pushCleanupHistory({ type: 'repair-redirects', count, note: t('Updated redirected bookmarks to their final URL.') });
+    } finally { repairBusy = false; }
+  }
+
+  // Puts the old address back. A bookmark that was edited or deleted after the repair is left alone.
+  async function undoRepairs(batch) {
+    if (!batch.items.length || batch.undoing) return;
+    batch.undoing = true;
+    try {
+      const nodes = await readCurrentNodes();
+      const retry = [];
+      let restored = 0;
+      let changed = 0;
+      for (const item of batch.items) {
+        if (nodes.get(item.id)?.url !== item.to) { changed++; continue; }
+        try { await updateBookmark(item.id, { url: item.from }); restored++; }
+        catch (error) { retry.push(item); console.error('Redirect repair Undo failed.', error); }
+      }
+      batch.items = retry;
+      await refreshAfterMutation();
+      const remaining = retry.length + changed;
+      setToast(t('Restored: {{count}}. Remaining: {{failed}}.', { count: formatNumber(restored), failed: formatNumber(remaining) }), {
+        error: remaining > 0, persist: remaining > 0, actionLabel: retry.length ? t('Undo') : '', action: retry.length ? () => undoRepairs(batch) : null
+      });
+      if (restored) await pushCleanupHistory({ type: 'undo-repair', count: restored, note: 'Restored addresses: ' + restored + '; remaining: ' + remaining });
+    } finally { batch.undoing = false; }
   }
 
   async function handleCopySelectedUrls() {
     const selected = resolveSelectedBookmarks();
     if (!selected.length) {
-      setToast(t('Select something first. Telepathy is not implemented.'), { error: true });
+      setToast(featureText('Select bookmarks first'), { error: true });
       return;
     }
     const text = selected.map((item) => item.url).join('\n');
@@ -108,7 +166,7 @@ export function createActionTools(deps) {
       setToast(t('Copied {{count}} URLs.', { count: formatNumber(selected.length) }));
     } catch (error) {
       console.error(error);
-      setToast(t('Clipboard failed. Browser goblins remain undefeated.'), { error: true });
+      setToast(t('Clipboard failed.'), { error: true });
     }
   }
 
@@ -166,7 +224,13 @@ export function createActionTools(deps) {
     if (!bookmarks.length || deleteBusy) return;
     deleteBusy = true;
     try {
-      const confirmed = options.skipConfirm || await showConfirmDialog({ title: t('Delete bookmarks?'), message: t('Delete {{count}} bookmarks?', { count: formatNumber(bookmarks.length) }), confirmLabel: t('Delete'), cancelLabel: t('Keep them'), danger: true });
+      const confirmed = options.skipConfirm || await showConfirmDialog({
+        ...(bookmarks.length === 1
+          ? { title: t('Delete bookmark?'), message: t('Delete "{{title}}"?', { title: bookmarks[0].title || bookmarks[0].url }), cancelLabel: t('Keep it') }
+          : { title: t('Delete bookmarks?'), message: t('Delete {{count}} bookmarks?', { count: formatNumber(bookmarks.length) }), cancelLabel: t('Keep them') }),
+        confirmLabel: t('Delete'),
+        danger: true
+      });
       if (!confirmed) return;
       const tags = await loadTagsMap();
       const nodes = await readCurrentNodes();
@@ -212,7 +276,7 @@ export function createActionTools(deps) {
     if (deps.previewDuplicateMerge) return deps.previewDuplicateMerge();
     const groups = groupDuplicates(state.visibleBookmarks);
     if (!groups.size) {
-      setToast(t('No duplicate groups in this view. The merge cannon has no target.'), { error: true });
+      setToast(t('No duplicate groups in this view.'), { error: true });
       return;
     }
 
@@ -251,21 +315,28 @@ export function createActionTools(deps) {
   async function handleSaveEdit(bookmarkId, titleValue, urlValue) {
     const title = String(titleValue || '').trim() || '(Untitled bookmark)';
     const url = String(urlValue || '').trim();
+    // A text field drops line breaks, which a bookmarklet can have.
+    const saved = (state.allBookmarks || []).find((bookmark) => bookmark.id === bookmarkId)?.url;
+    const sameUrl = saved !== undefined && url === saved.replace(/[\r\n]/g, '').trim();
 
-    try {
-      const parsed = new URL(url);
-      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('unsupported');
-    } catch {
-      setToast(t('That URL is broken. Feed it something valid.'), { error: true });
-      return;
+    // An address that did not change is not checked or written, so the title of a
+    // bookmarklet, a file or a browser page can be edited.
+    if (!sameUrl) {
+      try {
+        const parsed = new URL(url);
+        if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('unsupported');
+      } catch {
+        setToast(t('This address is not valid. Enter a full http or https address.'), { error: true });
+        return;
+      }
     }
 
     invalidateBookmarkCache();
-    await updateBookmark(bookmarkId, { title, url });
+    await updateBookmark(bookmarkId, sameUrl ? { title } : { title, url });
     state.editingBookmarkId = null;
     await sendMessage(runtimeMessages.refreshBadge());
     await refreshData();
-    setToast(t('Bookmark updated. Less chaos, more order.'));
+    setToast(t('Bookmark updated.'));
   }
 
   async function handleBookmarkCurrentPage() {
@@ -286,7 +357,7 @@ export function createActionTools(deps) {
     await sendMessage(runtimeMessages.refreshBadge());
     await refreshData();
     await pushCleanupHistory({ type: 'bookmark-current-page', count: 1, note: t('Bookmarked the current page from the popup.') });
-    setToast(t('Current page bookmarked. A rare victory.'));
+    setToast(t('Current page bookmarked.'));
   }
 
   // Wipes both the in-memory and persistent health-check caches.
@@ -460,6 +531,7 @@ export function createActionTools(deps) {
 
   return {
     handleOpen,
+    handleOpenMany,
     handleRepairRedirects,
     handleCopySelectedUrls,
     handleDeleteMany,
